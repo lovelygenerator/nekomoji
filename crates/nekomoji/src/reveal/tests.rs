@@ -310,16 +310,18 @@ fn 縁取りと影は描画命令に載り_動きなしでも消えない() {
     r.set_motion(Motion::Off);
     r.advance(0.35);
     let g = r.glyphs(&layout);
+    // 描画命令はスタイルの番号を持ち、縁取り・影はスタイルから引く
+    let st = |i: usize| layout.style_of(g[i].style);
     assert_eq!(
-        g[0].outline,
+        st(0).outline,
         Some(Outline::default().color("white").width(0.1))
     );
-    assert_eq!(g[0].shadow, Some(Shadow::default()));
-    assert_eq!(g[1].outline, g[0].outline);
-    assert_eq!(g[1].shadow, None);
-    assert_eq!((g[2].outline.clone(), g[2].shadow.clone()), (None, None));
+    assert_eq!(st(0).shadow, Some(Shadow::default()));
+    assert_eq!(st(1).outline, st(0).outline);
+    assert_eq!(st(1).shadow, None);
+    assert_eq!((st(2).outline.clone(), st(2).shadow.clone()), (None, None));
     // 不透明度は文字に従う(描画側が alpha を掛ける)
-    assert!(g[3].shadow.is_some() && g[3].alpha < 0.1);
+    assert!(st(3).shadow.is_some() && g[3].alpha < 0.1);
 }
 
 #[test]
@@ -476,6 +478,115 @@ fn 入力待ちの間も時刻は進むが文字と出来事は増えない() {
     assert!(r.advance(0.5).is_empty());
     assert!((r.time() - (t + 0.5)).abs() < 1e-5);
     assert_eq!(r.visible_count(), 1);
+}
+
+#[test]
+fn 入力待ちのまま何時間たっても時刻は_advance_のとおりに進む() {
+    // 時刻を f32 で持っていたときは、1/60 秒が丸めで増えたり消えたりした
+    // (5 時間で +5%、12〜48 時間で −6%、100 時間で約 1.9 倍、200 時間で止まる)
+    for hours in [1.0f32, 5.0, 12.0, 48.0, 100.0, 200.0, 1000.0] {
+        let (layout, mut r) = reveal("[wave]あ[/wave]い");
+        r.skip();
+        assert!(r.restore(RevealState::new(0, hours * 3600.0, true)));
+        assert!(r.is_finished());
+        let start = f64::from(r.time());
+        let (mut moved, mut last) = (0, r.glyphs(&layout)[0].offset.1);
+        for _ in 0..600 {
+            r.advance(1.0 / 60.0);
+            let y = r.glyphs(&layout)[0].offset.1;
+            moved += usize::from(y != last);
+            last = y;
+        }
+        // 公開の時刻は f32 なので、比べる幅は時刻の大きさでの f32 の刻み(と少し)
+        let step = f64::from(f32::EPSILON) * start;
+        let passed = f64::from(r.time()) - start;
+        assert!(
+            (passed - 10.0).abs() <= step + 1e-3,
+            "{hours} 時間: {passed}"
+        );
+        // 波は毎フレーム動く(時刻が進まないフレームが無い)
+        assert!(moved >= 590, "{hours} 時間: 動いたフレーム {moved}/600");
+    }
+}
+
+#[test]
+fn クリック待ちで何時間待っても進めれば続きが出る() {
+    // 時刻が f32 だと、200 時間待った後は 1/60 秒を足しても時刻が変わらず、続きが出なかった
+    for hours in [0.0f32, 24.0, 200.0, 1000.0] {
+        let (_, mut r) = reveal("あ[l]いうえおかきくけこ");
+        r.advance(1.0);
+        assert!(r.restore(RevealState::new(0, 1.0 + hours * 3600.0, false)));
+        assert!(r.is_waiting());
+        assert!(r.proceed());
+        let mut frames = 0;
+        while !r.is_finished() && frames < 600 {
+            r.advance(1.0 / 60.0);
+            frames += 1;
+        }
+        // 10 文字を 1 秒に 10 文字で出す(60 フレーム)。待った後の時刻は f32 の刻みに丸まるので、
+        // 何日も待った後は少し前後する
+        assert!(r.is_finished(), "{hours} 時間: 続きが出ない");
+        assert!(
+            (50..=75).contains(&frames),
+            "{hours} 時間: {frames} フレーム"
+        );
+    }
+}
+
+#[test]
+fn 状態は時刻の端数まで持ち_戻して進めても戻さずに進めても同じになる() {
+    let (layout, mut r) = reveal("あいうえおかきくけこさしすせそ[p]た");
+    // f32 で表しきれない時刻まで進める(0.1 を 7 回)
+    for _ in 0..7 {
+        r.advance(0.1);
+    }
+    let state = r.state();
+    assert_ne!(state.rest, 0.0, "{state:?}");
+    assert!(state.rest.abs() < 1e-6);
+    // 文字列にしても端数まで戻る
+    let text = state.to_string();
+    assert!(text.contains(" r"), "{text}");
+    assert_eq!(text.parse::<RevealState>(), Ok(state.clone()));
+    let mut other = Reveal::new(&layout, RevealOptions::default());
+    let (_, mut same) = reveal("あいうえおかきくけこさしすせそ[p]た");
+    assert!(same.restore(state));
+    drop(other.advance(0.0));
+    for _ in 0..20 {
+        r.advance(0.1);
+        same.advance(0.1);
+        assert_eq!(r.state(), same.state());
+        assert_eq!(r.visible_count(), same.visible_count());
+    }
+}
+
+#[test]
+fn 状態の文字列は端数が無くても読め_おかしな端数は読まない() {
+    // 前の版が書いた文字列(端数なし)
+    let old: RevealState = "p1 t2.5 l1,2 skip".parse().unwrap();
+    assert_eq!(old.rest, 0.0);
+    assert_eq!(old.to_string(), "p1 t2.5 l1,2 skip");
+    let s: RevealState = "p1 t2.5 r-0.00000001 l1,2 skip".parse().unwrap();
+    assert_eq!(s.rest, -1e-8);
+    assert_eq!(
+        s,
+        RevealState::new(1, 2.5, true)
+            .clicks(vec![1.0, 2.0])
+            .rest(-1e-8)
+    );
+    for bad in [
+        "p0 t1 rNaN",
+        "p0 t1 rinf",
+        "p0 t1 r-2",
+        "p0 t1 r",
+        "p0 t1 l1 r0.1",
+    ] {
+        assert!(bad.parse::<RevealState>().is_err(), "{bad}");
+    }
+    // 端数が数でない・時刻が負になる状態には戻さない
+    let (_, mut r) = reveal("あ");
+    for rest in [f64::NAN, f64::INFINITY, -5.0] {
+        assert!(!r.restore(RevealState::new(0, 1.0, false).rest(rest)));
+    }
 }
 
 #[test]
@@ -870,4 +981,240 @@ fn 線の使い回すバッファは新しく作るものと同じで_不透明�
     assert_eq!(buf, r.decorations(&layout));
     assert_eq!(buf.len(), 1);
     assert_eq!(buf.capacity(), cap);
+}
+
+/// 幅と行数を決めて組む(自動改ページの位置を変える)。
+fn paged(src: &str, width: f32, lines: usize) -> (Layout, Reveal) {
+    let opts = LayoutOptions::default().max_width(width).max_lines(lines);
+    let layout = Layout::build(&parse(src).unwrap(), &CellMetrics, &opts, &Vars::new());
+    let reveal = Reveal::new(&layout, RevealOptions::default().chars_per_sec(10.0));
+    (layout, reveal)
+}
+
+#[test]
+fn 組み直してページが減っても増えても同じ文字まで引き継ぐ() {
+    let src = "あいうえおかきくけこさし";
+    // 3 文字ずつ 4 ページ → 6 文字ずつ 2 ページ
+    let (_, mut old) = paged(src, 3.0, 1);
+    for _ in 0..3 {
+        old.skip();
+        old.proceed();
+    }
+    old.advance(0.15);
+    assert_eq!((old.page(), old.visible_count()), (3, 2));
+    let (_, mut new) = paged(src, 6.0, 1);
+    assert!(new.resume_from(&old));
+    assert_eq!((new.page(), new.visible_count()), (1, 5));
+    assert_eq!(new.wait_kind(), None);
+    // 次の文字までの残りの時間も同じ
+    assert!(new.advance(0.04).is_empty());
+    assert_eq!(new.visible_count(), 5);
+    new.advance(0.02);
+    assert_eq!(new.visible_count(), 6);
+    // 読み終えた状態は、ページが増えても読み終えたまま
+    old.skip();
+    let (_, mut new) = paged(src, 2.0, 1);
+    assert!(new.resume_from(&old));
+    assert_eq!((new.page(), new.visible_count()), (5, 2));
+    assert!(new.is_finished());
+}
+
+#[test]
+fn 組み直した先のページに続きがあれば待たずに続きを出す() {
+    let src = "あいうえおか";
+    let (_, mut old) = paged(src, 3.0, 1);
+    old.skip();
+    old.advance(60.0);
+    assert!(old.is_waiting());
+    let (_, mut new) = paged(src, 6.0, 1);
+    assert!(new.resume_from(&old));
+    assert_eq!((new.visible_count(), new.is_waiting()), (3, false));
+    new.advance(0.11);
+    assert_eq!(new.visible_count(), 4, "待った長さの分を一度に出さない");
+    // ページの頭へ進んだところからは、前のページの文字も出ている
+    old.proceed();
+    let (_, mut new) = paged(src, 6.0, 1);
+    assert!(new.resume_from(&old));
+    assert_eq!((new.page(), new.visible_count()), (0, 3));
+}
+
+#[test]
+fn 組み直してもクリック待ちと待った長さを引き継ぐ() {
+    let src = "あいう[l]えお[l]か";
+    let (_, mut old) = paged(src, 2.0, 1);
+    old.skip();
+    old.proceed();
+    old.skip();
+    old.advance(2.0);
+    assert_eq!(old.wait_kind(), Some(WaitKind::Click));
+    let (_, mut new) = paged(src, 8.0, 1);
+    assert!(new.resume_from(&old));
+    assert_eq!(new.visible_count(), 3);
+    assert_eq!(new.wait_kind(), Some(WaitKind::Click));
+    assert!((new.time() - 0.3 - 2.0).abs() < 1e-4, "{}", new.time());
+    // 進んだ [l] では、もう待たない
+    old.proceed();
+    let (_, mut new) = paged(src, 8.0, 1);
+    assert!(new.resume_from(&old));
+    assert_eq!((new.visible_count(), new.wait_kind()), (3, None));
+    assert_eq!(new.skip(), vec![TextEvent::WaitClick]);
+    assert_eq!(new.visible_count(), 5);
+}
+
+#[test]
+fn 組み直しても出来事は繰り返さず出し忘れない() {
+    let src = "あいう[voice a]えお[voice b]か";
+    let voices = |ev: Vec<TextEvent>| {
+        ev.into_iter()
+            .filter_map(|e| match e {
+                TextEvent::Voice(id) => Some(id),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // 3 文字目で改ページ。[voice a] は次のページの頭にあるので、まだ出ていない
+    let (_, mut old) = paged(src, 3.0, 1);
+    assert!(voices(old.skip()).is_empty());
+    let (_, mut new) = paged(src, 8.0, 1);
+    assert!(new.resume_from(&old));
+    assert_eq!(voices(new.skip()), ["a", "b"]);
+    // 進んで出た後は繰り返さない
+    old.proceed();
+    assert_eq!(voices(old.advance(0.0)), ["a"]);
+    let (_, mut new) = paged(src, 8.0, 1);
+    assert!(new.resume_from(&old));
+    assert_eq!(voices(new.skip()), ["b"]);
+}
+
+#[test]
+fn 文字の数が違う本文からは引き継がない() {
+    let (_, mut old) = paged("あいう", 3.0, 1);
+    old.skip();
+    let (_, mut new) = paged("あいうえ", 3.0, 1);
+    assert!(!new.resume_from(&old));
+    assert_eq!((new.page(), new.visible_count()), (0, 0));
+}
+
+#[test]
+fn 組み直して出来事が次のページの頭へ移っても繰り返さない() {
+    let src = "あいう[voice a][wait 1]えお";
+    let (_, mut old) = paged(src, 8.0, 1);
+    // 3 文字(0.3 秒)と音声の後、[wait] の途中
+    assert_eq!(old.advance(0.5), vec![TextEvent::Voice("a".into())]);
+    assert_eq!(old.visible_count(), 3);
+    let (_, mut new) = paged(src, 3.0, 1);
+    assert!(new.resume_from(&old));
+    assert_eq!((new.page(), new.visible_count()), (0, 3));
+    new.skip();
+    assert!(new.is_waiting());
+    new.proceed();
+    assert_eq!(new.skip(), vec![TextEvent::Finished]);
+}
+
+#[test]
+fn 組み直してクリック待ちが改ページと重なっても_1_度だけ待つ() {
+    let src = "あいう[voice a][l]えお";
+    for (from, to) in [(8.0, 3.0), (3.0, 8.0)] {
+        let (_, mut old) = paged(src, from, 1);
+        assert_eq!(old.skip()[0], TextEvent::Voice("a".into()));
+        let (_, mut new) = paged(src, to, 1);
+        assert!(new.resume_from(&old));
+        assert_eq!((new.page(), new.visible_count()), (0, 3));
+        assert!(new.is_waiting());
+        new.proceed();
+        assert_eq!(new.skip(), vec![TextEvent::Finished]);
+    }
+}
+
+#[test]
+fn 自動改ページがクリック待ちの位置に来ても_1_度だけ待つ() {
+    for src in [
+        "いちに[l]さん",
+        "いちに[l][l]さん",
+        "いちに\n[l]さん",
+        "いちに\n[l]\nさん",
+    ] {
+        let (_, mut r) = paged(src, 3.0, 1);
+        r.skip();
+        assert_eq!(
+            (r.page(), r.wait_kind()),
+            (0, Some(WaitKind::Page)),
+            "{src}"
+        );
+        r.proceed();
+        r.skip();
+        assert_eq!((r.page(), r.visible_count()), (1, 2), "{src}");
+        assert!(r.is_finished(), "{src}");
+    }
+    // 書いた改ページの直後の [l] は今までどおり待つ
+    let (_, mut r) = paged("いちに[p][l]さん", 3.0, 1);
+    r.skip();
+    r.proceed();
+    r.skip();
+    assert_eq!(r.wait_kind(), Some(WaitKind::Click));
+}
+
+#[test]
+fn 自動改ページと重なったクリック待ちの前の出来事は待つ前_後の出来事は進んだ後に出る() {
+    let (_, mut r) = paged("いちに[voice a][l][voice b][l]さん", 3.0, 1);
+    let voices = |ev: Vec<TextEvent>| -> Vec<TextEvent> {
+        ev.into_iter()
+            .filter(|e| matches!(e, TextEvent::Voice(_)))
+            .collect()
+    };
+    assert_eq!(voices(r.skip()), [TextEvent::Voice("a".into())]);
+    r.proceed();
+    assert_eq!(voices(r.skip()), [TextEvent::Voice("b".into())]);
+    assert!(r.is_finished());
+}
+
+#[test]
+fn 組み直して空行だけのページができても_まだ出していない出来事を飛ばさない() {
+    let src = "[voice a]\n\nあ";
+    let (_, old) = paged(src, 10.0, 9);
+    // 1行ごとに改ページすると、最初のページは空行だけで、音声はそこにある
+    let (layout, mut new) = paged(src, 10.0, 1);
+    assert!(layout.pages[0].glyphs.is_empty());
+    assert!(new.resume_from(&old));
+    assert_eq!(
+        new.skip(),
+        vec![TextEvent::Voice("a".into()), TextEvent::WaitInput]
+    );
+    // もう出していれば、文字のあるページから続ける
+    let mut old = old;
+    assert_eq!(old.advance(0.0), vec![TextEvent::Voice("a".into())]);
+    let (_, mut new) = paged(src, 10.0, 1);
+    assert!(new.resume_from(&old));
+    assert_eq!((new.page(), new.skip()), (1, vec![TextEvent::Finished]));
+}
+
+#[test]
+fn 句読点の間は始めの半角の引用符の前_終わりの引用符の後ろに置く() {
+    let gaps = |src: &str, lines: Option<usize>| {
+        let mut opts = LayoutOptions::default().max_width(6.0);
+        opts.max_lines = lines;
+        let layout = Layout::build(&parse(src).unwrap(), &CellMetrics, &opts, &Vars::new());
+        let opts = RevealOptions::default()
+            .chars_per_sec(10.0)
+            .period_pause(2.0);
+        let r = Reveal::new(&layout, opts);
+        // 間が空いた文字(その後に 1 秒より長く待つ)の番号を、ページごとに
+        (0..r.page_count())
+            .map(|p| {
+                let t = r.appear_times(p);
+                (1..t.len())
+                    .filter(|&k| t[k] - t[k - 1] > 1.0)
+                    .map(|k| k - 1)
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(gaps("あ。\"い。\"う", None), [[1, 5]]);
+    // 相手の無い引用符は今までどおり後ろへ送る
+    assert_eq!(gaps("あ。\"い", None), [[2]]);
+    // 段落が自動改ページをまたいでも、向きは段落の中で決める
+    assert_eq!(
+        gaps("\"あいうえおか\"き。\"く\"", Some(1)),
+        [vec![], vec![3]]
+    );
 }

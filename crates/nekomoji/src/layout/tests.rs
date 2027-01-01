@@ -1,6 +1,7 @@
 use super::*;
 use crate::markup::{Align, TextEvent};
 use crate::text::metrics::LineKind;
+use crate::text::metrics::{FontMetrics, FontRef};
 use crate::{parse, CellMetrics};
 
 fn lines(src: &str, width: f32, kinsoku: Kinsoku) -> Vec<String> {
@@ -341,6 +342,37 @@ fn 自動改ページをまたぐ合図は次のページの文字の前に付�
 }
 
 #[test]
+fn 段落の終わりのクリック待ちで自動改ページすると後ろの合図は次のページへ移る() {
+    let opts = LayoutOptions::default().max_width(10.0).max_lines(1);
+    let voice = |v: &str| Cue::Event(TextEvent::Voice(v.into()));
+    let cues = |src: &str| {
+        let layout = Layout::build(&parse(src).unwrap(), &CellMetrics, &opts, &Vars::new());
+        assert_eq!(layout.pages.len(), 2, "{src}");
+        (layout.pages[0].cues.clone(), layout.pages[1].cues.clone())
+    };
+    // `[l]` の前後の合図は、改行の前に書いても後ろに書いても、待つ前・待った後に起きる
+    let before = vec![(3, voice("a")), (3, Cue::Click)];
+    let after = vec![(0, voice("b"))];
+    for src in [
+        "あいう[voice a][l][voice b]\nえお",
+        "あいう[voice a][l]\n[voice b]えお",
+        "あいう[voice a]\n[l][voice b]えお",
+        "あいう\n[voice a][l][voice b]えお",
+        "あいう[voice a][l][voice b]\n[l]えお",
+    ] {
+        assert_eq!(cues(src), (before.clone(), after.clone()), "{src}");
+    }
+    // 次のページの途中の合図・前のページの途中の合図は動かさない
+    assert_eq!(
+        cues("あ[l]いう[l][voice b]\nえ[l]お"),
+        (
+            vec![(1, Cue::Click), (3, Cue::Click)],
+            vec![(0, voice("b")), (1, Cue::Click)]
+        )
+    );
+}
+
+#[test]
 fn 合図は直後の文字の前に付く() {
     let script = parse("あい[wait 1]う[voice v]").unwrap();
     let layout = Layout::build(
@@ -466,6 +498,45 @@ fn 線は行ごとに分け_色が変わると分ける() {
     let u = &layout.pages[0].decorations[0];
     assert_eq!(u.kind, LineKind::Underline);
     assert!((u.y - 0.98).abs() < 1e-6 && (u.thickness - 0.05).abs() < 1e-6);
+}
+
+/// 書体 `hand` の線だけ位置と太さを変える計測。
+struct HandLines;
+
+impl FontMetrics for HandLines {
+    fn advance(&self, ch: char, size: f32) -> f32 {
+        CellMetrics.advance(ch, size)
+    }
+    fn line_metrics_in(&self, font: FontRef<'_>, kind: LineKind, size: f32) -> (f32, f32) {
+        match font.name {
+            Some("hand") => (0.9 * size, 0.1 * size),
+            _ => self.line_metrics(kind, size),
+        }
+    }
+}
+
+#[test]
+fn 線は書体が変わると分け_その書体の位置と太さで引く() {
+    let script = parse("[u]あ[font hand]い[/font]う[/u]").unwrap();
+    let layout = Layout::build(&script, &HandLines, &LayoutOptions::default(), &Vars::new());
+    let d: Vec<_> = layout.pages[0]
+        .decorations
+        .iter()
+        .map(|d| (d.first_glyph, d.glyph_count, d.y, d.thickness))
+        .collect();
+    assert_eq!(
+        d,
+        vec![(0, 1, 0.98, 0.05), (1, 1, 0.9, 0.1), (2, 1, 0.98, 0.05)]
+    );
+    // 既定の書体は [font] の外の線に効く
+    let opts = LayoutOptions::default().font("hand");
+    let layout = Layout::build(
+        &parse("[u]あ[/u]").unwrap(),
+        &HandLines,
+        &opts,
+        &Vars::new(),
+    );
+    assert_eq!(layout.pages[0].decorations[0].thickness, 0.1);
 }
 
 #[test]
@@ -1041,6 +1112,38 @@ fn 数の中の区切りと前後の記号では改行しない() {
 }
 
 #[test]
+fn 数の前の符号は数と1語にして符号の後ろで改行しない() {
+    let k = Kinsoku::Standard;
+    assert_eq!(lines("攻撃力 +5です", 4.0, k), ["攻撃力 ", "+5です"]);
+    assert_eq!(lines("攻撃力 -5です", 4.0, k), ["攻撃力 ", "-5です"]);
+    assert_eq!(
+        lines("攻撃力 \u{2212}5です", 4.0, k),
+        ["攻撃力 ", "\u{2212}5です"]
+    );
+    assert_eq!(lines("攻撃力 ±5です", 4.0, k), ["攻撃力 ", "±5です"]);
+    assert_eq!(lines("あいう #12です", 4.0, k), ["あいう ", "#12です"]);
+    // 符号のハイフンは行頭に置ける(ただのハイフンは置けない)
+    assert_eq!(lines("温度は-5度です", 3.5, k), ["温度は", "-5度で", "す"]);
+    assert_eq!(lines("あいうえ-か", 4.0, k), ["あいう", "え-か"]);
+    // 語の後ろのハイフンに数が続くときは、語とも1語(F-16)
+    assert_eq!(lines("あいう F-16だ", 4.0, k), ["あいう ", "F-16だ"]);
+    // スタイルの境目で分かれていても同じ
+    assert_eq!(lines("あいうえ[b]-[/b]5度", 4.5, k), ["あいうえ", "-5度"]);
+    // 禁則を切っていても数とは分けない
+    assert_eq!(lines("あいうえ+5", 4.5, Kinsoku::Off), ["あいうえ", "+5"]);
+    // 数が続かなければ今までどおり
+    assert_eq!(lines("あいうえ+かき", 4.5, k), ["あいうえ+", "かき"]);
+}
+
+#[test]
+fn 数の後ろのハイフンは数に付け行の幅を超えない() {
+    let k = Kinsoku::Standard;
+    // 数がちょうど行に収まるとき、後ろのハイフンで幅を超えていた
+    assert_eq!(lines("12345678-あ", 4.0, k), ["1234567", "8-あ"]);
+    assert_eq!(lines("あ10-あい", 3.0, k), ["あ10-", "あい"]);
+}
+
+#[test]
 fn 語の後ろのハイフンは前の語に付けハイフンの後ろで折り返す() {
     let k = Kinsoku::Standard;
     assert_eq!(
@@ -1333,4 +1436,38 @@ fn バックログのルビは短い書き方で書けないときだけ_ruby_�
     let text = build("｜親《よ み》").pages[0].text();
     assert_eq!(text, "｜親《よ み》");
     assert_eq!(build(&text).pages[0].text(), text);
+}
+
+#[test]
+fn バックログの文字の角括弧は二重にして出し_読み戻すと同じ文字列になる() {
+    let build = |src: &str, vars: &Vars| {
+        let script = parse(src).unwrap();
+        Layout::build(&script, &CellMetrics, &LayoutOptions::default(), vars)
+    };
+    let none = Vars::new();
+    // 地の文の [[ ]] と、ルビの後ろの ]]
+    let text = build("[[選択]]｜肢《し》]]", &none).pages[0].text();
+    assert_eq!(text, "[[選択]]｜肢《し》]]");
+    assert_eq!(build(&text, &none).pages[0].text(), text);
+    // 変数の値の括弧も文字なので二重にする(タグとして読まれない)
+    let mut vars = Vars::new();
+    vars.insert("name".into(), "ミケ[b]".into());
+    let text = build("[var name]", &vars).pages[0].text();
+    assert_eq!(text, "ミケ[[b]]");
+    assert_eq!(build(&text, &none).pages[0].text(), text);
+}
+
+#[test]
+fn 幅が無限大のとき_中央揃えと行末揃えは文字をずらさず_位置は有限のまま() {
+    for align in [Align::Center, Align::End] {
+        let script = parse("あいう\n[align center]えお[/align]").unwrap();
+        let opts = LayoutOptions::default()
+            .max_width(f32::INFINITY)
+            .align(align);
+        let layout = Layout::build(&script, &CellMetrics, &opts, &Vars::new());
+        let page = &layout.pages[0];
+        assert_eq!(page.lines.len(), 2);
+        assert!(page.glyphs.iter().all(|g| g.x.is_finite()), "{align:?}");
+        assert_eq!(page.glyphs[0].x, 0.0, "{align:?}");
+    }
 }

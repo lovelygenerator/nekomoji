@@ -56,6 +56,8 @@ pub enum ErrorKind {
     LoneClose(char),
     /// `[` の直後(閉じタグでは `/` の直後)に空白がある
     SpaceAfterBracket,
+    /// `[font 名前]` の書体の名前が、[`crate::ParseOptions::fonts`] で渡した名前に無い
+    UnknownFont(String),
 }
 
 impl fmt::Display for ParseError {
@@ -95,6 +97,7 @@ impl fmt::Display for ErrorKind {
             ErrorKind::SpaceAfterBracket => {
                 write!(f, "[ の直後(閉じタグでは / の直後)に空白は書けない")
             }
+            ErrorKind::UnknownFont(n) => write!(f, "知らない書体 {n:?}([font] の名前)"),
         }
     }
 }
@@ -118,6 +121,7 @@ impl ErrorKind {
             ErrorKind::AlignMidParagraph => "align_mid_paragraph",
             ErrorKind::LoneClose(_) => "lone_close",
             ErrorKind::SpaceAfterBracket => "space_after_bracket",
+            ErrorKind::UnknownFont(_) => "unknown_font",
         }
     }
 }

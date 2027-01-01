@@ -5,7 +5,7 @@
 //! `?motion=reduced|off`(動きの強さ)。タブの題名に使っている描き方(WebGPU / WebGL2)と fps を出す。
 //!
 //! 窓の大きさ(と拡大率)が変わったら、キャンバスの画素数・折り返し幅・字の大きさを作り直す。
-//! 文字送りの状態は `Reveal::state` / `restore` で引き継ぐ。
+//! 文字送りの進み具合は `Reveal::resume_from` で引き継ぐ。画面に入らない行は自動で改ページする。
 //!
 //! 画面は左右に分かれる。左がテキスト(`.neko` を開く・手で書く)、右が結果。「プレビュー」(Ctrl/⌘+Enter)で
 //! 左のテキストを解析し直して右に出す。エラーは行・桁つきで左の下に出し、右は前の結果のまま。
@@ -75,6 +75,8 @@ mod web {
     struct State {
         /// フォントのデータ(拡大率が変わったら字の大きさを変えて作り直す)
         font_data: Vec<u8>,
+        /// 本命のフォントの名前(左側に出す)
+        font_label: String,
         /// 後から読み込んだ全文字入りのフォント(本命に無い文字の代わり。読み込めるまでは `None`)
         full_font: Option<Vec<u8>>,
         script: Script,
@@ -178,6 +180,18 @@ mod web {
         editor::warnings(&s.layout, &s.font, s.atlas.icons())
     }
 
+    /// 今の台本を組み直し、読んでいた文字から続ける。
+    fn relayout(s: &mut State) {
+        s.layout = make_layout(&s.script, &s.font, s.size, s.dpr, s.settings.vertical);
+        let mut reveal = Reveal::new(
+            &s.layout,
+            RevealOptions::default().motion(s.settings.motion),
+        );
+        reveal.resume_from(&s.reveal);
+        s.reveal = reveal;
+        s.neko = Neko::new(&s.layout, neko_mode(&s.settings));
+    }
+
     /// フォントを読み込み直して、今の台本を組み直す。読めなければ今のフォントのまま。
     fn apply_font(s: &mut State, name: &str, data: Vec<u8>) -> Result<Vec<String>, String> {
         let font = make_font_chain(&data, s.full_font.as_deref(), s.dpr)?;
@@ -185,8 +199,15 @@ mod web {
         s.font_data = data;
         // 字の形が変わったのでアトラスの字形は使えない
         s.atlas.clear();
-        s.ui.font_name.set_text_content(Some(name));
+        s.font_label = name.to_string();
+        show_font_name(s);
         Ok(rebuild(s))
+    }
+
+    /// 使っているフォントの名前を左側に出す。
+    fn show_font_name(s: &State) {
+        let label = editor::font_label(&s.font_label, s.font.font_count() > 1);
+        s.ui.font_name.set_text_content(Some(&label));
     }
 
     /// 「プレビュー」。
@@ -341,8 +362,8 @@ mod web {
     }
 
     /// 起動の後に全文字入りのフォント(`font-full.ttf`)を読み込み、サブセットに無い文字の代わりにする。
-    /// 無い(`trunk serve` など)・読めないときは、サブセットのまま使う。表示中の台本は組み直さない
-    /// (今の台本はサブセットの文字だけで組んであり、字形の番号も変わらない)。次の「プレビュー」から効く。
+    /// 無い(`trunk serve` など)・読めないときは、サブセットのまま使う。表示中の台本に
+    /// サブセットに無い文字があれば組み直し、読んでいた文字から続ける。無ければ組み方は変わらない。
     async fn load_full_font(state: Rc<RefCell<State>>) {
         let data = match fetch_bytes("font-full.ttf").await {
             Ok(d) => d,
@@ -352,12 +373,24 @@ mod web {
             }
         };
         let mut s = state.borrow_mut();
+        let s = &mut *s;
         match make_font_chain(&s.font_data, Some(&data), s.dpr) {
             Ok(font) if font.font_count() > 1 => {
+                let before = editor::warnings(&s.layout, &s.font, s.atlas.icons());
                 s.font = font;
                 s.full_font = Some(data);
-                s.ui.font_name
-                    .set_text_content(Some("font.ttf(デモ用サブセット)+ 全文字のフォント(代わり)"));
+                // 字形の無い文字を、無いままアトラスが覚えている
+                s.atlas.clear();
+                let after = editor::warnings(&s.layout, &s.font, s.atlas.icons());
+                if before != after {
+                    relayout(s);
+                    // 出している注意が今の台本のものなら書き直す(台本のエラーは消さない)
+                    if s.ui.messages.text_content() == Some(before.concat()) {
+                        s.ui.show(&notes(WARN, after));
+                    }
+                }
+                // 読み込む間に「フォントを開く」で替えていたら、その名前のまま
+                show_font_name(s);
             }
             Ok(_) => {}
             Err(e) => web_sys::console::error_1(&JsValue::from_str(&e)),
@@ -390,7 +423,8 @@ mod web {
         FontSet::from_bytes(data, 0, 28.0 * dpr as f32)
     }
 
-    /// 画面幅(縦書きでは高さ)が全角何文字ぶんかから折り返し幅を決めてレイアウトする。スマホでも収まるように
+    /// 画面幅(縦書きでは高さ)が全角何文字ぶんかから折り返し幅を決めてレイアウトする。スマホでも収まるように。
+    /// 画面に入る行数を超えたら自動で改ページする(長い台本が画面の外へ出て読めなくならないように)
     fn make_layout(
         script: &Script,
         font: &FontSet,
@@ -402,13 +436,16 @@ mod web {
         let cols = ((room as f32 - 64.0 * dpr as f32) / font.base_px)
             .floor()
             .clamp(8.0, 30.0);
+        let across = if vertical { size.0 } else { size.1 };
+        let lines = editor::lines_in(across as f32, 32.0 * dpr as f32, font.base_px);
         let opts = LayoutOptions::default()
             .writing(if vertical {
                 Writing::Vertical
             } else {
                 Writing::Horizontal
             })
-            .max_width(cols);
+            .max_width(cols)
+            .max_lines(lines);
         Layout::build(script, font, &opts, &Vars::new())
     }
 
@@ -521,10 +558,9 @@ mod web {
             messages: by_id(&document, "messages")?,
             font_name: by_id(&document, "font-name")?,
         };
-        ui.font_name
-            .set_text_content(Some("font.ttf(デモ用サブセット)"));
         let state = Rc::new(RefCell::new(State {
             font_data,
+            font_label: "font.ttf(デモ用サブセット)".to_string(),
             full_font: None,
             script,
             settings,
@@ -548,6 +584,7 @@ mod web {
             frames: 0,
             ui,
         }));
+        show_font_name(&state.borrow());
         wire_ui(&state, &document)?;
         wasm_bindgen_futures::spawn_local(load_full_font(state.clone()));
 
@@ -586,7 +623,7 @@ mod web {
     }
 
     /// 窓の大きさ・拡大率が変わっていたら、サーフェス・字の大きさ・レイアウトを作り直す。
-    /// 文字送りは同じページの同じ時刻から続ける(ページ数が減って戻せなければ最後のページの頭から)。
+    /// 文字送りは、ページ割りが変わっても同じ文字から続ける。
     fn follow_resize(s: &mut State) {
         let Some(window) = web_sys::window() else {
             return;
@@ -616,18 +653,7 @@ mod web {
         s.config.height = size.1;
         s.surface.configure(&s.device, &s.config);
 
-        let saved = s.reveal.state();
-        s.layout = make_layout(&s.script, &s.font, size, dpr, s.settings.vertical);
-        let mut reveal = Reveal::new(
-            &s.layout,
-            RevealOptions::default().motion(s.settings.motion),
-        );
-        if !reveal.restore(saved.clone()) {
-            let last = s.layout.pages.len().saturating_sub(1);
-            reveal.restore(nekomoji::RevealState::new(saved.page.min(last), 0.0, false));
-        }
-        s.reveal = reveal;
-        s.neko = Neko::new(&s.layout, neko_mode(&s.settings));
+        relayout(s);
         s.place = make_place(size, dpr, &s.settings);
     }
 
@@ -640,6 +666,7 @@ mod web {
         for e in s.reveal.advance(dt) {
             web_sys::console::log_1(&JsValue::from_str(&format!("{e:?}")));
         }
+        s.atlas.begin_frame();
         // 満杯なら大きくして(上限なら空にして)やり直す
         let max = Renderer::max_atlas_size(&s.device);
         let mut built = build_neko_quads(

@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! nekomoji log <ファイル> [オプション]    行分割・ルビ・時間割を表示
-//! nekomoji check <ファイル>... [--json]   マークアップを検査(エラーなら終了コード 1。--json で機械で読める形)
+//! nekomoji check <ファイル>... [--json] [--font 名前]...   マークアップを検査(エラーなら終了コード 1。--json で機械で読める形。
+//!                                          --font で [font] に書ける書体の名前を決め、それ以外をエラーにする)
 //! nekomoji repl [ファイル] [オプション]   対話的に試す
 //! nekomoji subset <フォント> <シナリオ>... -o <出力>   使う文字だけのフォントを作る
 //!
@@ -15,7 +16,9 @@ use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use nekomoji::{parse_all, Kinsoku, Layout, NekoMode, Reveal, TextEvent, WaitKind, Writing};
+use nekomoji::{
+    parse_all_with, Kinsoku, Layout, NekoMode, ParseOptions, Reveal, TextEvent, WaitKind, Writing,
+};
 use nekomoji_cli::{
     check_json, check_text, format_errors, log, page_rows_with, Action, CatView, Repl, Settings,
     MAX_WIDTH,
@@ -24,8 +27,11 @@ use nekomoji_cli::{
 const USAGE: &str = "\
 使い方:
   nekomoji log <ファイル> [オプション]    行分割・ルビ・時間割を表示
-  nekomoji check <ファイル>... [--json]   マークアップを検査(エラーをすべて出す。
-                                          --json で機械で読める JSON を標準出力へ)
+  nekomoji check <ファイル>... [--json] [--font 名前]...
+                                          マークアップを検査(エラーをすべて出す。
+                                          --json で機械で読める JSON を標準出力へ。
+                                          --font で [font] に書ける書体の名前を決め、
+                                          それ以外の名前をエラーにする)
   nekomoji repl [ファイル] [オプション]   対話的に試す
   nekomoji subset <フォント> <シナリオ>... -o <出力>
                                           使う文字だけのフォントを作る
@@ -128,15 +134,35 @@ fn subset(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `check <ファイル>... [--json]`。エラーが1つでもあれば終了コード 1。
+/// `check <ファイル>... [--json] [--font 名前]...`。エラーが1つでもあれば終了コード 1。
+///
+/// `--font` を1つでも渡すと、`[font 名前]` の名前をその一覧で確かめる(渡さなければどの名前も通す)。
 ///
 /// 人が読む形はエラーを標準エラーへ(エラーが無ければ標準出力へ `OK`)、JSON は常に標準出力へ出す。
 fn check(args: &[String]) -> Result<ExitCode, String> {
-    let json = args.iter().any(|a| a == "--json");
-    let paths: Vec<&String> = args.iter().filter(|a| *a != "--json").collect();
-    if let Some(bad) = paths.iter().find(|a| a.starts_with("--")) {
-        return Err(format!("check のオプションは --json だけです: {bad}"));
+    let mut json = false;
+    let mut fonts: Vec<String> = Vec::new();
+    let mut paths: Vec<&String> = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--json" => json = true,
+            "--font" => fonts.push(
+                it.next()
+                    .ok_or_else(|| "--font には書体の名前を続けてください".to_string())?
+                    .clone(),
+            ),
+            s if s.starts_with("--") => {
+                return Err(format!("check のオプションは --json と --font です: {a}"))
+            }
+            _ => paths.push(a),
+        }
     }
+    let opts = if fonts.is_empty() {
+        ParseOptions::default()
+    } else {
+        ParseOptions::default().fonts(fonts)
+    };
     if paths.is_empty() {
         return Err(format!("ファイルを指定してください\n\n{USAGE}"));
     }
@@ -146,7 +172,7 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
     }
     let errors: Vec<Vec<nekomoji::ParseError>> = sources
         .iter()
-        .map(|src| parse_all(src).err().unwrap_or_default())
+        .map(|src| parse_all_with(src, &opts).err().unwrap_or_default())
         .collect();
     let checked: Vec<nekomoji_cli::Checked> = paths
         .iter()
@@ -239,8 +265,7 @@ fn parse_options(args: &[String]) -> Result<(Settings, Vec<String>), String> {
                 let v = it.next().ok_or("--indent には値が必要です")?;
                 if !nekomoji_cli::apply_indent(&mut s.layout.indent, v) {
                     return Err(
-                        "--indent には novel・dialogue・off か 1行目[,2行目以降](0 以上の数)が必要です"
-                            .into(),
+                        format!("--indent には novel・dialogue・off か 1行目[,2行目以降](0 以上 {MAX_WIDTH} 以下の数)が必要です"),
                     );
                 }
             }
@@ -253,9 +278,9 @@ fn parse_options(args: &[String]) -> Result<(Settings, Vec<String>), String> {
             "--bracket-indent" => {
                 let v = it.next().ok_or("--bracket-indent には値が必要です")?;
                 if !nekomoji_cli::apply_bracket_indent(&mut s.layout.indent, v) {
-                    return Err(
-                        "--bracket-indent には 1行目[,2行目以降](0 以上の数)が必要です".into(),
-                    );
+                    return Err(format!(
+                        "--bracket-indent には 1行目[,2行目以降](0 以上 {MAX_WIDTH} 以下の数)が必要です"
+                    ));
                 }
             }
             "--wao" => {

@@ -4,7 +4,7 @@ use super::blip::BlipCounter;
 use super::options::RevealOptions;
 use super::output::{Step, StepKind};
 use super::{Click, Reveal, CLICK_EPS};
-use crate::layout::{Cue, Layout};
+use crate::layout::{Cue, Glyph, Layout};
 use crate::markup::TextEvent;
 
 /// 文字 `ch` の後の間。`next` は次の文字(`1,000` の `,` のような数の中の区切りでは間を置かない)。
@@ -20,8 +20,13 @@ fn pause_after(ch: char, next: Option<char>, opts: &RevealOptions) -> f32 {
 }
 
 /// 句読点の間を後ろへ送る文字(句読点・感嘆符・三点リーダー・終わり括弧・終わり引用符)。
-fn trails_pause(ch: char) -> bool {
+/// 半角の `"` は、始めの引用符なら送らない(`。「` と同じく、間は引用符の前に置く)。
+fn trails_pause(glyph: &Glyph) -> bool {
     use crate::text::line_class::{line_class, LineClass};
+    if glyph.opens_quote {
+        return false;
+    }
+    let ch = glyph.ch;
     matches!(ch, '…' | '‥' | '"' | '\'')
         || matches!(line_class(ch), LineClass::Close | LineClass::Exclam)
         || matches!(ch, '、' | '。' | '，' | '．')
@@ -43,7 +48,22 @@ impl Reveal {
         let mut timelines = Vec::new();
         let mut appear = Vec::new();
         let mut all_clicks = Vec::new();
+        // 句読点の間を送らない位置(合図の前・段落の頭)。文字ごとに合図と行を全部探さないように、
+        // ページごとに1度だけ印を付ける(領域はページの間で使い回す)
+        let mut boundaries: Vec<bool> = Vec::new();
         for (pi, page) in layout.pages.iter().enumerate() {
+            boundaries.clear();
+            boundaries.resize(page.glyphs.len() + 1, false);
+            let starts = page
+                .lines
+                .iter()
+                .filter(|l| l.paragraph_start)
+                .map(|l| l.first_glyph);
+            for at in page.cues.iter().map(|(at, _)| *at).chain(starts) {
+                if let Some(b) = boundaries.get_mut(at) {
+                    *b = true;
+                }
+            }
             let mut steps = Vec::new();
             let mut times = Vec::with_capacity(page.glyphs.len());
             let mut t = 0.0;
@@ -98,13 +118,9 @@ impl Reveal {
                 t += finite_secs(1.0 / (opts.chars_per_sec * speed));
                 // 句読点の間は、続く句読点・閉じ括弧(`。」` `！？`)の最後の文字の後に1度だけ置く
                 // 次の文字の前に合図(待機・クリック待ち・イベント)があるとき、次の文字が段落の頭のときは送らない
-                let next = page.glyphs.get(gi + 1).map(|n| n.ch);
-                held = held.max(pause_after(g.ch, next, &opts));
-                let boundary = page.cues.iter().any(|(at, _)| *at == gi + 1)
-                    || page
-                        .lines
-                        .iter()
-                        .any(|l| l.paragraph_start && l.first_glyph == gi + 1);
+                let next = page.glyphs.get(gi + 1);
+                held = held.max(pause_after(g.ch, next.map(|n| n.ch), &opts));
+                let boundary = boundaries[gi + 1];
                 if boundary || !next.is_some_and(trails_pause) {
                     t += held;
                     held = 0.0;
@@ -158,6 +174,7 @@ impl Reveal {
             auto: opts.auto,
             clicks: all_clicks,
             resumed: Vec::new(),
+            muted: 0,
         }
     }
 
@@ -190,7 +207,7 @@ impl Reveal {
         };
         if self.waiting_click() {
             let c = clicks[done];
-            prior.max(self.time - c.at) + CLICK_EPS
+            prior.max(self.now() - c.at) + CLICK_EPS
         } else {
             prior
         }

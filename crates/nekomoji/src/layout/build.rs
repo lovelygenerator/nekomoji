@@ -4,8 +4,8 @@ use super::decoration::decorations;
 use super::line_break::{break_lines, first_char, is_space, last_char, split_long_words, EPS};
 use super::measure::{measure, squeeze_punct, Measured};
 use super::options::{Kinsoku, LayoutOptions};
-use super::page::{Glyph, Line, Page, RubyRun};
-use super::paragraph::{PageSrc, Unit};
+use super::page::{Cue, Glyph, Line, Page, RubyRun};
+use super::paragraph::{PageSrc, Quote, Unit};
 use crate::markup::{Align, Style};
 use crate::text::kinsoku::{is_closing_punct, is_latin, is_opening_bracket, is_wa};
 use crate::text::metrics::FontMetrics;
@@ -71,7 +71,11 @@ pub(super) fn build_pages(
         let last_line = breaks.len() - 1;
         for (li, &(start, end)) in breaks.iter().enumerate() {
             if opts.max_lines.is_some_and(|n| page.lines.len() >= n.max(1)) {
-                page.decorations = decorations(&page, styles, metrics, opts.writing);
+                page.decorations =
+                    decorations(&page, styles, metrics, opts.writing, opts.font.as_deref());
+                if let Some(prev) = done.last_mut() {
+                    join_click(prev, &mut page);
+                }
                 done.push(std::mem::take(&mut page));
                 auto_broken = true;
             }
@@ -174,6 +178,7 @@ pub(super) fn build_pages(
                         source: c.source.clone(),
                         var: c.var,
                         icon: unit.icon.as_ref().map(|(id, _)| id.clone()),
+                        opens_quote: k == 0 && unit.quote == Quote::Open,
                     });
                 }
                 if let Some(r) = &unit.ruby {
@@ -193,9 +198,10 @@ pub(super) fn build_pages(
                 }
             }
             let x = content_x;
-            // 中央揃え・行末揃え: 組んだ行を残りの幅の半分・全部だけ行末側へずらす
+            // 中央揃え・行末揃え: 組んだ行を残りの幅の半分・全部だけ行末側へずらす。
+            // 幅が無限大(折り返さない)のときは残りの幅が決まらないので、ずらさない
             let shift = match align {
-                _ if start == end => 0.0,
+                _ if start == end || !opts.max_width.is_finite() => 0.0,
                 Align::Center => ((opts.max_width - x) / 2.0).max(0.0),
                 Align::End => (opts.max_width - x).max(0.0),
                 _ => 0.0,
@@ -222,16 +228,44 @@ pub(super) fn build_pages(
             page.cues.push((page.glyphs.len(), cue.clone()));
         }
     }
-    page.decorations = decorations(&page, styles, metrics, opts.writing);
+    page.decorations = decorations(&page, styles, metrics, opts.writing, opts.font.as_deref());
     // 自動改ページの後に行が残らなければ、空のページは作らず、合図は前のページの最後に付ける
     match done.last_mut() {
         Some(prev) if page.lines.is_empty() => {
             let n = prev.glyphs.len();
             prev.cues.extend(page.cues.into_iter().map(|(_, c)| (n, c)));
         }
-        _ => done.push(page),
+        Some(prev) => {
+            join_click(prev, &mut page);
+            done.push(page);
+        }
+        None => done.push(page),
     }
     done
+}
+
+/// 自動改ページがちょうど `[l]` の位置に来たとき、`[l]` を前のページの終わりの入力待ちと1つにする。
+///
+/// 次のページの頭に残すと、同じ所で2度待つことになる。`[l]` までの合図は待つ前に起きるものなので前の
+/// ページの終わりに、`[l]` より後ろの合図は待った後に起きるものなので次のページの頭に置く。同じ位置の
+/// 2つ目からの `[l]` は待たないので捨てる。
+///
+/// 改ページの位置の合図は、段落の終わりに書いたものが前のページの終わりに、行の途中や段落の頭に書いた
+/// ものが次のページの頭に付いているので、両方をつないで1つの並びとして分け直す。
+fn join_click(prev: &mut Page, page: &mut Page) {
+    let end = prev.glyphs.len();
+    let tail = prev.cues.partition_point(|(at, _)| *at < end);
+    let head = page.cues.partition_point(|(at, _)| *at == 0);
+    let here = || prev.cues[tail..].iter().chain(&page.cues[..head]);
+    let Some(click) = here().position(|(_, c)| matches!(c, Cue::Click)) else {
+        return;
+    };
+    let mut before: Vec<Cue> = prev.cues.drain(tail..).map(|(_, c)| c).collect();
+    before.extend(page.cues.drain(..head).map(|(_, c)| c));
+    let mut after = before.split_off(click + 1);
+    after.retain(|c| !matches!(c, Cue::Click));
+    prev.cues.extend(before.into_iter().map(|c| (end, c)));
+    page.cues.splice(0..0, after.into_iter().map(|c| (0, c)));
 }
 
 /// 圏点を付ける文字か。空白・句読点・括弧・記号には付けない。

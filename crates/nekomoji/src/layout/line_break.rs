@@ -2,9 +2,10 @@
 
 use super::measure::measure;
 use super::options::{Kinsoku, LayoutOptions};
-use super::paragraph::Unit;
+use super::paragraph::{Quote, Unit};
 use crate::markup::Style;
 use crate::text::kinsoku::{self};
+use crate::text::line_class::{line_class, LineClass};
 use crate::text::metrics::FontMetrics;
 
 pub(super) fn first_char(u: &Unit) -> char {
@@ -15,13 +16,29 @@ pub(super) fn last_char(u: &Unit) -> char {
     u.chars.last().expect("塊は1文字以上").ch
 }
 
+/// 塊 `b` が、数の符号のハイフンで始まる語か(`-5`)。
+///
+/// ハイフンは行頭に置けないが、数の符号として語の頭にあるときは置ける。語の後ろのハイフン
+/// (`well-`)は前の語の塊に入り、ほかのハイフンは1文字だけの塊になるので、ハイフンで始まって
+/// 後ろに続きがある塊(同じ塊の中か、`glue` でつながる次の塊)は、符号で始まる数だけ。
+fn starts_with_sign(units: &[Unit], b: usize) -> bool {
+    line_class(first_char(&units[b])) == LineClass::Hyphen
+        && !units[b].glue
+        && units[b].ruby.is_none()
+        && !units[b].tcy
+        && (units[b].chars.len() > 1 || units.get(b + 1).is_some_and(|u| u.glue))
+}
+
 /// `b` の前で改行すると禁則に触れるか。
 fn violates(units: &[Unit], b: usize) -> bool {
     let next = first_char(&units[b]);
     let prev = last_char(&units[b - 1]);
-    kinsoku::is_line_start_forbidden(next)
+    (kinsoku::is_line_start_forbidden(next) && !starts_with_sign(units, b))
         || kinsoku::is_line_end_forbidden(prev)
         || kinsoku::is_inseparable(prev, next)
+        // 半角の引用符は、段落の中で組にした向きで決める
+        || units[b].quote == Quote::Close
+        || units[b - 1].quote == Quote::Open
 }
 
 pub(super) const EPS: f32 = 1e-4;

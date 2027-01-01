@@ -2,11 +2,15 @@
 //! 手順どおりに組んだものが動く(GPU が無い環境・フォントが無い環境では抜ける)。
 //! README を変えたら、ここも同じに直す。
 
-use nekomoji::{parse, Layout, LayoutOptions, Reveal, RevealOptions, TextEvent, Vars, WaitKind};
+use nekomoji::{
+    parse, Layout, LayoutOptions, Reveal, RevealOptions, Script, TextEvent, Vars, WaitKind,
+};
 use nekomoji_wgpu::{
-    atlas::Atlas, build_quads_into, Built, FontSet, Placement, Renderer, TextWindow,
+    atlas::Atlas, build_quads_into, Built, FontSet, Placement, Renderer, TextWindow, TextWindowExt,
     DEFAULT_ATLAS_SIZE,
 };
+
+mod common;
 
 // ---- 手順 2: 起動のとき ----
 
@@ -17,6 +21,8 @@ struct Game {
     window: TextWindow,
     opts: LayoutOptions,
     place: Placement,
+    script: Script,
+    vars: Vars,
     layout: Layout,
     reveal: Reveal,
     built: Built,
@@ -45,7 +51,9 @@ impl Game {
         let place = window.placement(Placement::default());
 
         // ---- 手順 4: 場面を用意する(空の場面から始める) ----
-        let layout = Layout::build(&parse("")?, &font, &opts, &Vars::new());
+        let script = parse("")?;
+        let vars = Vars::new();
+        let layout = Layout::build(&script, &font, &opts, &vars);
         let reveal = Reveal::new(&layout, RevealOptions::default());
 
         Ok(Self {
@@ -55,6 +63,8 @@ impl Game {
             window,
             opts,
             place,
+            script,
+            vars,
             layout,
             reveal,
             built: Built::default(),
@@ -64,8 +74,9 @@ impl Game {
 
     /// 手順 4: 場面を切り替える。台本を解析して配置し、文字送りを最初から始める。
     fn set_scene(&mut self, src: &str, vars: &Vars) -> Result<(), nekomoji::ParseError> {
-        let script = parse(src)?;
-        self.layout = Layout::build(&script, &self.font, &self.opts, vars);
+        self.script = parse(src)?;
+        self.vars = vars.clone();
+        self.layout = Layout::build(&self.script, &self.font, &self.opts, &self.vars);
         self.reveal = Reveal::new(&self.layout, RevealOptions::default());
         Ok(())
     }
@@ -113,6 +124,8 @@ impl Game {
         queue: &wgpu::Queue,
         pass: &mut wgpu::RenderPass<'_>,
     ) {
+        // 1 フレームに 1 度。満杯のとき、このフレームで使っていない字形の場所を置き直しに使える
+        self.atlas.begin_frame();
         // 四角形にする。アトラスが満杯なら大きくして(または空にして)組み立て直す
         for _ in 0..2 {
             build_quads_into(
@@ -141,7 +154,11 @@ impl Game {
         self.window = window_for(screen, scale, self.font.base_px);
         self.opts = self.window.layout_options(self.opts.clone());
         self.place = self.window.placement(self.place.clone());
-        // 配置が変わるので、同じ場面を組み直す(進み具合は state / restore で引き継げる)
+        // 配置が変わるので、同じ場面を組み直す
+        self.layout = Layout::build(&self.script, &self.font, &self.opts, &self.vars);
+        let mut reveal = Reveal::new(&self.layout, RevealOptions::default());
+        reveal.resume_from(&self.reveal); // 同じ文字から続ける
+        self.reveal = reveal;
     }
 }
 
@@ -165,12 +182,7 @@ fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
 }
 
 fn font_bytes() -> Option<Vec<u8>> {
-    [
-        "NEKOMOJI_FONT",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    ]
-    .iter()
-    .find_map(|p| std::fs::read(std::env::var(p).unwrap_or_else(|_| (*p).into())).ok())
+    common::system_font(common::GOTHIC)
 }
 
 /// 描いて、色のついた画素の数(全体, 窓より上)を返す。

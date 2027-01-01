@@ -11,8 +11,8 @@ use nekomoji::chars::{
     is_hangable, is_inseparable, is_latin, is_line_end_forbidden, is_line_start_forbidden,
 };
 use nekomoji::{
-    parse, Align, CellMetrics, Kinsoku, Layout, LayoutOptions, Page, Reveal, RevealOptions,
-    RevealState, StepKind, Vars, Writing,
+    parse, Align, CellMetrics, FontMetrics, Kinsoku, Layout, LayoutOptions, Page, Reveal,
+    RevealOptions, RevealState, StepKind, Vars, Writing,
 };
 
 const EPS: f32 = 1e-3;
@@ -76,6 +76,15 @@ const ATOMS: &[&str] = &[
     "2026-11-10",
     "$100",
     "US$5",
+    "-5",
+    "+5",
+    "\u{2212}7",
+    "±3",
+    "#12",
+    "F-16",
+    "-",
+    "+",
+    "-1234567890123456789012",
     "¥500",
     "100%",
     "abcdefghijklmnopqrstu",
@@ -85,6 +94,8 @@ const ATOMS: &[&str] = &[
     "?",
     "(abc)",
     "\"q\"",
+    "\"",
+    "\"迷宮\"",
     "〜",
     "ｧ",
     "｡",
@@ -111,12 +122,14 @@ const ATOMS: &[&str] = &[
 /// 語を割りうる範囲タグ。
 const RANGES: &[(&str, &str)] = &[
     ("[b]", "[/b]"),
+    ("[i]", "[/i]"),
     ("[color red]", "[/color]"),
     ("[size 1.5]", "[/size]"),
     ("[speed 2]", "[/speed]"),
     ("[u]", "[/u]"),
     ("[em]", "[/em]"),
     ("[mark m]", "[/mark]"),
+    ("[font wide]", "[/font]"),
 ];
 
 /// 横書きでは縦中横の字が普通の字と見分けられない(`Glyph::tcy` が無い)ので、縦書きのときだけ使う。
@@ -140,7 +153,7 @@ fn random_markup(rng: &mut Rng, depth: usize, vertical: bool, out: &mut String) 
 }
 
 fn random_options(rng: &mut Rng) -> LayoutOptions {
-    LayoutOptions::default()
+    let opts = LayoutOptions::default()
         .writing(if rng.below(3) == 0 {
             Writing::Vertical
         } else {
@@ -156,7 +169,42 @@ fn random_options(rng: &mut Rng) -> LayoutOptions {
         .punct_squeeze(rng.below(2) == 0)
         .latin_space([0.0, 0.25][rng.below(2)])
         .justify(rng.below(2) == 0)
-        .align([Align::Start, Align::Start, Align::Center, Align::End][rng.below(4)])
+        .align([Align::Start, Align::Start, Align::Center, Align::End][rng.below(4)]);
+    // 既定の書体(4 回に 1 回、幅の広い書体にする)
+    if rng.below(4) == 0 {
+        opts.font("wide")
+    } else {
+        opts
+    }
+}
+
+/// 書体 `wide` の送り幅だけ 1.5 倍にする計測(書体の境目をまたいで組めるかを見る)。ほかは端末と同じ。
+struct FontsMetrics;
+
+impl FontMetrics for FontsMetrics {
+    fn advance(&self, ch: char, size: f32) -> f32 {
+        CellMetrics.advance(ch, size)
+    }
+    fn vertical_advance(&self, ch: char, size: f32) -> f32 {
+        CellMetrics.vertical_advance(ch, size)
+    }
+    fn advance_in(&self, font: nekomoji::FontRef<'_>, ch: char, size: f32) -> f32 {
+        // 書体 wide は 1.5 倍、太字はさらに 1.25 倍(書体の境目・太字の境目をまたいで組めるかを見る)
+        let w = CellMetrics.advance(ch, size) * if font.bold { 1.25 } else { 1.0 };
+        if font.name == Some("wide") {
+            w * 1.5
+        } else {
+            w
+        }
+    }
+    fn vertical_advance_in(&self, font: nekomoji::FontRef<'_>, ch: char, size: f32) -> f32 {
+        let w = CellMetrics.vertical_advance(ch, size);
+        if font.name == Some("wide") {
+            w * 1.5
+        } else {
+            w
+        }
+    }
 }
 
 /// 読点・句点の間(秒)。区別しやすいように大きく取る。
@@ -175,10 +223,14 @@ mod oracle {
     ];
     const POSTFIX: &[char] = &['%', '‰', '‱', '°', '′', '″', '℃', '℉', '¢', '％', '￠'];
 
-    /// 数の中の区切り・数の前後の記号。
+    /// 数の前に付く符号(直後が数字なら数と1語)。
+    const SIGN: &[char] = &['+', '-', '\u{2212}', '±', '#'];
+
+    /// 数の中の区切り・数の前の符号・数の前後の記号。
     pub fn number_joint(prev: Option<char>, c: char, next: Option<char>) -> bool {
         let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
         (matches!(c, '.' | ',' | ':' | '/' | '-') && digit(prev) && digit(next))
+            || (SIGN.contains(&c) && digit(next))
             || (PREFIX.contains(&c) && digit(next))
             || (POSTFIX.contains(&c) && digit(prev))
     }
@@ -208,6 +260,43 @@ mod oracle {
         !in_ruby_or_tcy(page, k) && wordish(prev, g[k].ch, next)
     }
 
+    /// グリフ k が、数の符号のハイフンで始まる語の頭か(`-5`)。ハイフンは行頭に置けないが、
+    /// 符号として語の頭にあるときは置ける。語がどの行にも収まらず文字の間で折り返すときは、
+    /// ただのハイフンと同じに扱う。
+    pub fn sign_start(page: &Page, k: usize, room: f32) -> bool {
+        let g = &page.glyphs;
+        let ch = |k: usize| g.get(k).filter(|_| !in_ruby_or_tcy(page, k)).map(|g| g.ch);
+        let para_at = |k: usize| {
+            page.lines
+                .iter()
+                .any(|l| l.paragraph_start && l.first_glyph == k)
+        };
+        if g[k].ch != '-' || !word_at(page, k) {
+            return false;
+        }
+        // 前の字が語の中の字なら、語の途中のハイフン(`x-1` `2026-11-10`)
+        if k > 0 && !para_at(k) && word_at(page, k - 1) {
+            return false;
+        }
+        let ends_word = |k: usize| {
+            g[k].ch == '-' && !number_joint(k.checked_sub(1).and_then(ch), '-', ch(k + 1))
+        };
+        let mut e = k;
+        while e + 1 < g.len() && !para_at(e + 1) && !ends_word(e) && word_at(page, e + 1) {
+            e += 1;
+        }
+        if !ends_word(e)
+            && e + 1 < g.len()
+            && !para_at(e + 1)
+            && g[e + 1].ch == '-'
+            && is_latin(g[e].ch)
+        {
+            e += 1;
+        }
+        let width: f32 = g[k..=e].iter().map(|g| g.width).sum();
+        width <= room + EPS
+    }
+
     /// グリフ i と i+1 の間で改行してよいか(禁則・英単語・数・語の後ろのハイフン・ルビ・縦中横・分離禁止)。
     /// 語の途中は、語がどの行にも収まらないときだけ許す。
     pub fn can_break(page: &Page, i: usize, kinsoku: Kinsoku, room: f32) -> bool {
@@ -221,7 +310,10 @@ mod oracle {
             while j < g.len() && g[j].ch == ' ' {
                 j += 1;
             }
-            return j >= g.len() || kinsoku == Kinsoku::Off || !is_line_start_forbidden(g[j].ch);
+            return j >= g.len()
+                || kinsoku == Kinsoku::Off
+                || ((!is_line_start_forbidden(g[j].ch) || sign_start(page, j, room))
+                    && quote(page, j) != -1);
         }
         // 同じルビ・同じ縦中横の塊の中
         if page
@@ -269,7 +361,12 @@ mod oracle {
                 e += 1;
             }
             // 語の後ろのハイフンも語に付く
-            if !ends_word(e) && e + 1 < g.len() && g[e + 1].ch == '-' && is_latin(g[e].ch) {
+            if !ends_word(e)
+                && e + 1 < g.len()
+                && !para_at(e + 1)
+                && g[e + 1].ch == '-'
+                && is_latin(g[e].ch)
+            {
                 e += 1;
             }
             let width: f32 = g[s..=e].iter().map(|g| g.width).sum();
@@ -278,9 +375,38 @@ mod oracle {
             }
         }
         !(kinsoku == Kinsoku::Standard
-            && (is_line_start_forbidden(b.ch)
+            && ((is_line_start_forbidden(b.ch) && !sign_start(page, i + 1, room))
                 || is_line_end_forbidden(a.ch)
-                || is_inseparable(a.ch, b.ch)))
+                || is_inseparable(a.ch, b.ch)
+                || quote(page, i) == 1
+                || quote(page, i + 1) == -1))
+    }
+
+    /// 半角の引用符の向き(1 始め・-1 終わり・0 それ以外)。段落の中で奇数番目が始め、偶数番目が
+    /// 終わりで、余った最後の1つはどちらでもない。
+    pub fn quote(page: &Page, k: usize) -> i32 {
+        let is_quote = |k: usize| page.glyphs[k].ch == '"' && !in_ruby_or_tcy(page, k);
+        if !is_quote(k) {
+            return 0;
+        }
+        let starts = || {
+            page.lines
+                .iter()
+                .filter(|l| l.paragraph_start)
+                .map(|l| l.first_glyph)
+        };
+        let s = starts().filter(|&s| s <= k).max().unwrap_or(0);
+        let e = starts()
+            .filter(|&s| s > k)
+            .min()
+            .unwrap_or(page.glyphs.len());
+        let before = (s..k).filter(|&i| is_quote(i)).count();
+        let total = (s..e).filter(|&i| is_quote(i)).count();
+        match before % 2 {
+            1 => -1,
+            _ if before + 1 < total => 1,
+            _ => 0,
+        }
     }
 
     /// 同じ縦中横の塊の中の続く2文字か(隣り合う別の塊は、塊の中の位置が左へ戻る)。
@@ -506,7 +632,8 @@ fn check_timing(layout: &Layout) -> Result<(), String> {
             let next = g.get(i + 1).map(|n| n.ch);
             held = held.max(oracle::pause(g[i].ch, next));
             let boundary = cue_at(i + 1) || para_at(i + 1);
-            let ends = boundary || !next.is_some_and(oracle::trails);
+            let opens = i + 1 < g.len() && oracle::quote(page, i + 1) == 1;
+            let ends = boundary || opens || !next.is_some_and(oracle::trails);
             let expected = if ends { held } else { 0.0 };
             if ends {
                 held = 0.0;
@@ -600,7 +727,7 @@ fn run_case(seed: u64) {
     let Ok(script) = parse(&src) else {
         panic!("シード {seed}: 生成した入力が解析できない {src:?}");
     };
-    let layout = Layout::build(&script, &CellMetrics, &opts, &Vars::new());
+    let layout = Layout::build(&script, &FontsMetrics, &opts, &Vars::new());
     let result = check_layout(&layout, &opts)
         .and_then(|_| check_timing(&layout))
         .and_then(|_| check_restore(&layout, &mut rng));

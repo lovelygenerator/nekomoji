@@ -1030,3 +1030,38 @@ fn 圏点の記号に制御文字は使えない() {
     assert!(parse("[em \u{7}]あ[/em]").is_err());
     assert!(parse("[em ●]あ[/em]").is_ok());
 }
+
+#[test]
+fn font_は書体の名前をスタイルに持ち_入れ子は内側が優先する() {
+    let s = parse("あ[font hand]い[font mono]う[/font]え[/font]").unwrap();
+    let fonts: Vec<Option<&str>> = s
+        .items
+        .iter()
+        .map(|it| match it {
+            Item::Text { style, .. } => s.styles[*style].font.as_deref(),
+            _ => panic!("{it:?}"),
+        })
+        .collect();
+    assert_eq!(fonts, [None, Some("hand"), Some("mono"), Some("hand")]);
+}
+
+#[test]
+fn font_の中のルビは親文字と同じ書体のスタイルを持つ() {
+    let s = parse("[font hand][ruby よみ]読[/ruby][/font]").unwrap();
+    let Item::Ruby { style, .. } = &s.items[0] else {
+        panic!("{:?}", s.items)
+    };
+    assert_eq!(s.styles[*style].font.as_deref(), Some("hand"));
+}
+
+#[test]
+fn 知らない書体の閉じタグは黙って読み捨てる() {
+    let opts = ParseOptions::default().fonts(["hand"]);
+    let errors = parse_all_with("[font maru]あ[b]い[/b][/font]", &opts).unwrap_err();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].kind, ErrorKind::UnknownFont("maru".into()));
+    assert_eq!(
+        errors[0].to_string(),
+        "1:1: 知らない書体 \"maru\"([font] の名前)"
+    );
+}

@@ -5,7 +5,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/nekomoji-wgpu"
 readme = "README.md"
 keywords = ["japanese", "wgpu", "text-rendering", "gamedev", "nekomoji"]
@@ -17,14 +16,15 @@ exclude = ["tests/*", "examples/*"]
 
 [dependencies]
 nekomoji = { workspace = true }
-fontdue = "0.9"
+# フォント・アトラス・四角形(GPU 非依存)。このクレートは wgpu の描画だけを持ち、中身を再公開する
+nekomoji-render = { workspace = true }
 wgpu = "30"
 bytemuck = { version = "1", features = ["derive"] }
-# 縦書きの字形の置き換え(GSUB の vert/vrt2)と仮名の詰め(GPOS の palt/vpal)を読むだけに使う。fontdue も同じ版に依存している
-ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout"] }
 
 [dev-dependencies]
 winit = "0.30"
 pollster = "1"
 # examples(snapshot・viewer)の `--icon` で PNG の絵を読むだけに使う(ライブラリには入らない)
 png = "0.17"
+# examples(viewer・snapshot)が、OS のフォントに日本語の字形があるかを確かめるだけに使う
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }

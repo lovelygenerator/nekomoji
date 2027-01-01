@@ -5,13 +5,17 @@
 //!
 //! ```sh
 //! cargo run -p nekomoji-wgpu --example viewer -- [<フォント>] [<.neko>] \
-//!     [--vertical] [--width N] [--lines N] [--px N] [--index N] [--fallback <フォント>] [--grid] [--no-neko] [--palt] [--set 変数=値] [--icon id=絵.png]...
+//!     [--vertical] [--width N] [--lines N] [--px N] [--index N] [--fallback <フォント>] [--grid] [--no-neko] [--palt] [--set 変数=値] [--icon id=絵.png]... \
+//!     [--face 名前=フォント]... [--variant 書体:種類=フォント]... [--font 名前]
 //! ```
 //!
 //! フォント(拡張子 ttf / otf / ttc / otc)を省くと、リポジトリの `assets/fonts/` の Zen Maru Gothic を使う。
 //! 無ければ初回に取ってくる(`NEKOMOJI_NO_FETCH=1` で取らず、OS の日本語フォントを使う)。
 //! `--fallback <フォント>`(繰り返し可。`system` で OS の日本語フォント)で、本命に字形が無い文字を描く
 //! 代わりのフォントを足す。変数の値(`--set`)をサブセットのフォントで確かめるときに使う。
+//! `--face 名前=フォント`(繰り返し可)で `[font 名前]` の書体を足し(台本の知らない書体の名前はエラー)、
+//! `--variant 書体:種類=フォント`(種類は bold・italic・bolditalic、書体を空にすると本命)で `[b]`・`[i]` の
+//! 書体を足す。`--font 名前` で本文の既定の書体にする。
 //!
 //! キー操作(起動時に端末へも出す):
 //!
@@ -48,14 +52,15 @@
 //! `NEKOMOJI_FALLBACK` で代わりのフォント(パスの並び)。
 
 mod common {
+    pub mod faces;
     pub mod icons;
     pub mod sysfont;
 }
 
-use common::{icons, sysfont};
+use common::{faces, icons, sysfont};
 use nekomoji::{
-    parse, Align, Glyph, Indent, Layout, LayoutOptions, Motion, Neko, NekoMode, Outline, Reveal,
-    RevealOptions, RevealState, Script, Shadow, TextEvent, Vars, Writing,
+    parse_with, Align, Glyph, Indent, Layout, LayoutOptions, Motion, Neko, NekoMode, Outline,
+    ParseOptions, Reveal, RevealOptions, RevealState, Script, Shadow, TextEvent, Vars, Writing,
 };
 use nekomoji_wgpu::{
     atlas::Atlas, build_neko_quads, build_overlay, build_quads, build_rects, surface_format,
@@ -174,6 +179,9 @@ struct App {
     /// 本命のフォントと代わりのフォント(大きさを変えたら連鎖を作り直す)
     main_font: sysfont::Font,
     fallbacks: Vec<sysfont::Font>,
+    /// 名前つきの書体と太字・斜体の書体(`--face`・`--variant`。連鎖を作り直すたびに足す)
+    faces: Vec<String>,
+    variants: Vec<String>,
     font: FontSet,
     /// シナリオのファイル(無ければ既定の本文)と、最後に読んだときの更新時刻
     path: Option<PathBuf>,
@@ -249,25 +257,37 @@ impl App {
         };
     }
 
-    /// 今の設定でレイアウトを組み直す。ページと時刻はできるだけ保つ。
+    /// 今の設定でレイアウトを組み直す。読んでいた文字はそのままにする。
     fn relayout(&mut self) {
-        let keep = self.reveal.state();
         self.layout = Layout::build(&self.script, &self.font, &self.set.opts, &self.set.vars);
         warn(&self.layout, &self.font);
-        self.reveal = Reveal::new(
+        let mut reveal = Reveal::new(
             &self.layout,
             RevealOptions::default().motion(self.set.motion),
         );
-        let page = keep.page.min(self.layout.pages.len().saturating_sub(1));
-        let time = if page == keep.page { keep.time } else { 0.0 };
-        self.reveal.restore(RevealState::new(
-            page,
-            time,
-            keep.skipped && page == keep.page,
-        ));
+        if !reveal.resume_from(&self.reveal) {
+            // 台本を書き換えたとき。同じページの同じ時刻(ページが減ったら最後のページの頭)に戻す
+            let keep = self.reveal.state();
+            let page = keep.page.min(self.layout.pages.len().saturating_sub(1));
+            let same = page == keep.page;
+            let time = if same { keep.time } else { 0.0 };
+            reveal.restore(RevealState::new(page, time, keep.skipped && same));
+        }
+        self.reveal = reveal;
         self.neko = Neko::new(&self.layout, self.set.neko.clone());
         self.atlas.clear();
         self.fit_origin();
+    }
+
+    /// フォントの連鎖を作り、名前つきの書体と太字・斜体の書体を足す。
+    fn make_font(&self, px: f32, palt: bool) -> Result<FontSet, String> {
+        let font = sysfont::font_set(&self.main_font, &self.fallbacks, px, palt)?;
+        faces::add(font, &self.faces, &self.variants)
+    }
+
+    /// 台本の解析の設定(`--face` があれば、知らない書体の名前をエラーにする)。
+    fn parse_opts(&self) -> ParseOptions {
+        parse_opts(&self.faces, &self.font)
     }
 
     /// 文字の大きさを変える(フォントを作り直す)。
@@ -276,7 +296,7 @@ impl App {
         if px == self.set.px {
             return;
         }
-        match sysfont::font_set(&self.main_font, &self.fallbacks, px, self.set.palt) {
+        match self.make_font(px, self.set.palt) {
             Ok(f) => {
                 self.font = f;
                 self.set.px = px;
@@ -299,7 +319,7 @@ impl App {
             }
         };
         self.modified = modified(&path);
-        match parse(src.trim_end()) {
+        match parse_with(src.trim_end(), &self.parse_opts()) {
             Ok(script) => {
                 self.script = script;
                 self.src = src.trim_end().to_string();
@@ -556,6 +576,7 @@ impl App {
             .gfx
             .as_ref()
             .map_or(ATLAS_SIZE, |g| Renderer::max_atlas_size(&g.device));
+        self.atlas.begin_frame();
         // 満杯なら大きくして(上限なら空にして)やり直す。2048 → 4096 → 8192 の後、もう一度空にして試す
         for attempt in 0..4 {
             let built = if self.set.neko_on {
@@ -724,21 +745,14 @@ impl App {
                     self.place.outline = on.then(Outline::default);
                     self.place.shadow = on.then(Shadow::default);
                 }
-                "k" => {
-                    match sysfont::font_set(
-                        &self.main_font,
-                        &self.fallbacks,
-                        self.set.px,
-                        !self.set.palt,
-                    ) {
-                        Ok(f) => {
-                            self.font = f;
-                            self.set.palt = !self.set.palt;
-                            self.relayout();
-                        }
-                        Err(e) => eprintln!("フォントを作り直せない: {e}"),
+                "k" => match self.make_font(self.set.px, !self.set.palt) {
+                    Ok(f) => {
+                        self.font = f;
+                        self.set.palt = !self.set.palt;
+                        self.relayout();
                     }
-                }
+                    Err(e) => eprintln!("フォントを作り直せない: {e}"),
+                },
                 "p" => self.set.paused = !self.set.paused,
                 "u" => self.set.auto = !self.set.auto,
                 "r" => self.reload(),
@@ -836,10 +850,20 @@ fn modified(path: &PathBuf) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+/// 台本の解析の設定。`--face` があれば、足した書体の名前だけを `[font]` に書ける。
+fn parse_opts(faces: &[String], font: &FontSet) -> ParseOptions {
+    if faces.is_empty() {
+        ParseOptions::default()
+    } else {
+        ParseOptions::default().fonts(font.face_names())
+    }
+}
+
 fn usage() -> ! {
     eprintln!(
         "使い方: viewer [<フォント(ttf/otf/ttc)>] [<.neko>] [--vertical] [--width N] [--lines N] \
-         [--px N] [--index N] [--fallback <フォント>] [--grid] [--no-neko] [--palt] [--set 変数=値] [--icon id=絵.png]..."
+         [--px N] [--index N] [--fallback <フォント>] [--grid] [--no-neko] [--palt] [--set 変数=値] [--icon id=絵.png]... \
+         [--face 名前=フォント]... [--variant 書体:種類=フォント]... [--font 名前]"
     );
     std::process::exit(2);
 }
@@ -890,6 +914,8 @@ fn main() {
     let mut width = None;
     let mut fallback_args = Vec::new();
     let mut icon_args = Vec::new();
+    let mut face_args = Vec::new();
+    let mut variant_args = Vec::new();
     let mut pos = Vec::new();
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -902,6 +928,9 @@ fn main() {
             "--index" => font_index = Some(val().parse().unwrap_or_else(|_| usage())),
             "--fallback" => fallback_args.push(val()),
             "--icon" => icon_args.push(val()),
+            "--face" => face_args.push(val()),
+            "--variant" => variant_args.push(val()),
+            "--font" => set.opts = set.opts.clone().font(val()),
             "--grid" => set.grid = true,
             "--no-neko" => set.neko_on = false,
             "--palt" => set.palt = true,
@@ -945,12 +974,14 @@ fn main() {
         std::process::exit(2)
     });
     sysfont::report(&found, &fallbacks);
-    let font = sysfont::font_set(&found, &fallbacks, set.px, set.palt).unwrap_or_else(|e| {
-        eprintln!("フォントを解釈できない: {e}");
-        std::process::exit(2)
-    });
+    let font = sysfont::font_set(&found, &fallbacks, set.px, set.palt)
+        .and_then(|f| faces::add(f, &face_args, &variant_args))
+        .unwrap_or_else(|e| {
+            eprintln!("フォントを解釈できない: {e}");
+            std::process::exit(2)
+        });
     let src = src.trim_end().to_string();
-    let script = parse(&src).unwrap_or_else(|e| {
+    let script = parse_with(&src, &parse_opts(&face_args, &font)).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(1);
     });
@@ -971,6 +1002,8 @@ fn main() {
     let mut app = App {
         main_font: found,
         fallbacks,
+        faces: face_args,
+        variants: variant_args,
         font,
         path,
         modified,

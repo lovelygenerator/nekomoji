@@ -8,7 +8,7 @@ use super::page::{Cue, ICON_CHAR};
 use crate::markup::{Item, Script};
 use crate::text::grapheme::graphemes;
 use crate::text::kinsoku::{is_closing_punct, is_opening_bracket};
-use crate::text::line_class::{line_class, LineClass};
+use crate::text::line_class::{is_number_sign, line_class, LineClass};
 
 /// 書記素クラスタ(見た目の1文字)。`ch` は先頭の文字、`tail` は続く文字。
 #[derive(Debug, Clone)]
@@ -71,6 +71,39 @@ pub(super) struct Unit {
     /// 前の塊とつながった英単語・数の続きで、この塊の前では改行しない
     /// (`hel[b]lo[/b]` のようにスタイルの境目で分かれた語)
     pub(super) glue: bool,
+    /// 半角の引用符 `"` の向き([`mark_quotes`])
+    pub(super) quote: Quote,
+}
+
+/// 半角の引用符 `"` の向き。始めと終わりで同じ文字なので、段落の中の順番で決める。
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(super) enum Quote {
+    /// 引用符でない、または組になる相手が無い
+    #[default]
+    None,
+    /// 始め(行末に置けない)
+    Open,
+    /// 終わり(行頭に置けない)
+    Close,
+}
+
+/// 段落の中の `"` を前から順に組にし、始めと終わりの印を付ける。余った最後の1つには付けない。
+/// ルビの親文字と縦中横の中の `"` は数えない。
+fn mark_quotes(units: &mut [Unit]) {
+    let mut open: Option<usize> = None;
+    for i in 0..units.len() {
+        let u = &units[i];
+        if u.ruby.is_some() || u.tcy || u.icon.is_some() || first_char(u) != '"' {
+            continue;
+        }
+        match open.take() {
+            Some(start) => {
+                units[start].quote = Quote::Open;
+                units[i].quote = Quote::Close;
+            }
+            None => open = Some(i),
+        }
+    }
 }
 
 /// 改行で区切られた段落(塊の列と、末尾の合図)。
@@ -170,7 +203,7 @@ pub(super) fn split_pages(
         }
     }
 
-    /// 並べた文字を塊に分ける。英数字の語・数(`3.14` `1,000` `10:30` `$100` `100%`)は1語にし、
+    /// 並べた文字を塊に分ける。英数字の語・数(`3.14` `1,000` `10:30` `$100` `100%` `-5`)は1語にし、
     /// `well-known` はハイフンの後ろでだけ改行できるようにする。語はスタイル・合図の境目を
     /// またいで判定し(`3[b].14[/b]`)、境目では塊を分けて `glue` でつなぐ。
     fn flush_text(para: &mut Paragraph) {
@@ -187,14 +220,18 @@ pub(super) fn split_pages(
                 || (matches!(c, '\'' | '’') && last == Some(LineClass::Alpha))
                 // 数の中の区切り(3.14・1,000・10:30・2026/11/10・2026-11-10)
                 || (matches!(c, '.' | ',' | ':' | '/' | '-') && digit(last) && digit(next))
+                // 数の前の符号(+5・-5・−5・±5・#12。F-16 のように語の後ろなら語とも1語)
+                || (is_number_sign(c) && digit(next))
                 // 数の前の記号(US$100 も1語)と後ろの記号(100%・30℃)
                 || (kind == LineClass::Prefix && digit(next))
                 || (kind == LineClass::Postfix && digit(last));
             if in_word {
                 join[k] = last.is_some();
                 last = Some(kind);
-            } else if kind == LineClass::Hyphen && last == Some(LineClass::Alpha) {
-                // ハイフンは前の語に付け、その後ろで改行できるようにする
+            } else if kind == LineClass::Hyphen
+                && matches!(last, Some(LineClass::Alpha | LineClass::Numeric))
+            {
+                // ハイフンは前の語(英字でも数でも)に付け、その後ろで改行できるようにする
                 join[k] = true;
                 last = None;
             } else {
@@ -220,6 +257,7 @@ pub(super) fn split_pages(
                 icon: None,
                 cues,
                 glue: join[k],
+                quote: Quote::None,
             });
         }
     }
@@ -299,6 +337,7 @@ pub(super) fn split_pages(
                 icon: None,
                 cues: std::mem::take(&mut pending),
                 glue: false,
+                quote: Quote::None,
             }),
             Item::Tcy {
                 text,
@@ -312,6 +351,7 @@ pub(super) fn split_pages(
                 icon: None,
                 cues: std::mem::take(&mut pending),
                 glue: false,
+                quote: Quote::None,
             }),
             Item::Icon {
                 id,
@@ -331,6 +371,7 @@ pub(super) fn split_pages(
                 icon: Some((id.clone(), *width)),
                 cues: std::mem::take(&mut pending),
                 glue: false,
+                quote: Quote::None,
             }),
             Item::Wait(s) => pending.push(Cue::Wait(*s)),
             Item::Click => pending.push(Cue::Click),
@@ -365,6 +406,9 @@ pub(super) fn split_pages(
         pages.pop();
     }
     classify_paragraphs(&mut pages);
+    for para in pages.iter_mut().flat_map(|p| p.paragraphs.iter_mut()) {
+        mark_quotes(&mut para.units);
+    }
     pages
 }
 

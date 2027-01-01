@@ -36,12 +36,12 @@ impl Reveal {
     pub fn advance(&mut self, dt: f32) -> Vec<TextEvent> {
         // 負・NaN・無限大の経過時間では時刻を動かさない(巻き戻したり、NaN のまま戻らなくなったりしない)
         if dt.is_finite() && dt > 0.0 {
-            self.time += dt;
+            self.time += f64::from(dt);
         }
         if self.waiting || self.finished {
             return Vec::new();
         }
-        self.run_until(self.time)
+        self.run_until(self.now())
     }
 
     /// 次の入力待ち(`[l]`・ページの終わり)の手前まで一度に表示する。途中の出来事も返す。
@@ -55,7 +55,7 @@ impl Reveal {
             .map(|c| c.step)
             .unwrap_or_else(|| self.timelines[self.page].len().saturating_sub(1));
         let end = self.step_time(next_wait);
-        self.time = self.time.max(end);
+        self.time = self.time.max(f64::from(end));
         self.skipped = true;
         let mut out = self.run_until(f32::INFINITY);
         out.retain(|e| !matches!(e, TextEvent::Blip(_)));
@@ -87,6 +87,7 @@ impl Reveal {
             self.next += 1;
             match kind {
                 StepKind::Show(i) => self.shown = i + 1,
+                StepKind::Emit(ref e) if self.muted > 0 && e.is_cue() => self.muted -= 1,
                 StepKind::Emit(e) => {
                     match e {
                         TextEvent::WaitInput => self.waiting = true,
@@ -125,7 +126,7 @@ impl Reveal {
             return false;
         }
         if self.waiting_click() {
-            self.resumed.push(self.time);
+            self.resumed.push(self.now());
             self.waiting = false;
             self.skipped = false;
             return true;
@@ -162,7 +163,12 @@ impl Reveal {
 
     /// ページの始めからの経過時間(秒)。
     pub fn time(&self) -> f32 {
-        self.time
+        self.now()
+    }
+
+    /// 今のページの時刻を `f32` で。時間割(`f32`)との比較に使う。
+    pub(super) fn now(&self) -> f32 {
+        self.time as f32
     }
 
     /// 入力待ち(`[l]`・`[p]`)か。種類は [`Reveal::wait_kind`]。

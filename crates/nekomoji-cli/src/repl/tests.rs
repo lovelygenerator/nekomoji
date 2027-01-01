@@ -160,3 +160,105 @@ fn l_ではクリック待ちになり_next_で同じページの続きを出す
         "{out}"
     );
 }
+
+/// シード付きの xorshift(外部依存なし)。
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+}
+
+#[test]
+fn でたらめなコマンドの列でもパニックせず_出力が膨れ上がらない() {
+    // :help の一覧にある設定・文字送り・猫のコマンド(:play・:load・:quit は端末とファイルを使う)
+    const COMMANDS: &[&str] = &[
+        "width", "lines", "tsume", "wao", "justify", "indent", "bracket", "align", "state",
+        "restore", "kinsoku", "hanging", "writing", "speed", "set", "unset", "vars", "show",
+        "step", "next", "reset", "backlog", "speech", "neko", "seed", "knock", "burst", "punch",
+        "ascii", "motion", "blip", "auto", "help", "nosuch",
+    ];
+    // 端の値・形の違う値を混ぜる
+    const ARGS: &[&str] = &[
+        "0",
+        "1",
+        "-1",
+        "2",
+        "0.5",
+        "nan",
+        "inf",
+        "-inf",
+        "1e5",
+        "1e30",
+        "1e-30",
+        "18446744073709551616",
+        "on",
+        "off",
+        "tate",
+        "yoko",
+        "novel",
+        "dialogue",
+        "center",
+        "end",
+        "full",
+        "reduced",
+        "x=y",
+        "x",
+        "p0 t0",
+        "p9 t1e6",
+        "p0 t0.5 l0.1,0.2",
+        "p0 tnan",
+        "p-1 t0",
+        "p0 t-1",
+        "a,b",
+        "1,2",
+        "0,1e5",
+        "1,2,3",
+        ",",
+    ];
+    const SOURCES: &[&str] = &[
+        "あいう。えお[p]かき[l]くけこ",
+        "[b]A[/b]｜漢《かん》字[[x]]。[wait 1]……！？",
+        "[size 10]大[/size][icon a 10]「『あ』」hello world 1,000",
+        "[neko hop]ねこ[/neko][shake]ゆ[/shake][glow flicker]ひ[/glow][var x]",
+        "[tcy]12[/tcy]月[em]強調[/em][sup]2[/sup]\n[align center]中央[/align]",
+        "[b]閉じ忘れ",
+    ];
+    for seed in 1..=400u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let mut repl = Repl::default();
+        let mut history = Vec::new();
+        for _ in 0..12 {
+            let line = if rng.below(4) == 0 {
+                SOURCES[rng.below(SOURCES.len())].to_string()
+            } else {
+                let mut line = format!(":{}", COMMANDS[rng.below(COMMANDS.len())]);
+                for _ in 0..rng.below(3) {
+                    line.push(' ');
+                    line.push_str(ARGS[rng.below(ARGS.len())]);
+                }
+                line
+            };
+            history.push(line.clone());
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| repl.handle(&line)));
+            match result {
+                // 大きな数の設定(幅・字下げ)をそのまま通すと、その分の空白や罫線で出力が膨れ上がる
+                Ok(Action::Print(out)) => assert!(
+                    out.len() < 1_000_000,
+                    "出力が大きすぎる({} バイト)。シード {seed}: {history:?}",
+                    out.len()
+                ),
+                Ok(_) => {}
+                Err(e) => {
+                    eprintln!("失敗したシード {seed}: {history:?}");
+                    std::panic::resume_unwind(e);
+                }
+            }
+        }
+    }
+}

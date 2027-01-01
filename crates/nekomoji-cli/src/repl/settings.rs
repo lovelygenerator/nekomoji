@@ -62,7 +62,10 @@ impl Repl {
                 if crate::apply_indent(&mut self.settings.layout.indent, v) {
                     self.rebuild()
                 } else {
-                    format!("novel・dialogue・off か 1行目[,2行目以降] を指定してください: {v}")
+                    format!(
+                        "novel・dialogue・off か 1行目[,2行目以降](0 以上 {} 以下の数)を指定してください: {v}",
+                        crate::MAX_WIDTH
+                    )
                 }
             }
             ("auto", [v]) => match *v {
@@ -90,7 +93,10 @@ impl Repl {
                 if crate::apply_bracket_indent(&mut self.settings.layout.indent, v) {
                     self.rebuild()
                 } else {
-                    format!("1行目[,2行目以降] を 0 以上の数で指定してください: {v}")
+                    format!(
+                        "1行目[,2行目以降] を 0 以上 {} 以下の数で指定してください: {v}",
+                        crate::MAX_WIDTH
+                    )
                 }
             }
             ("wao", [n]) => match n.parse::<f32>() {

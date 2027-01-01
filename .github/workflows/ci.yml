@@ -21,7 +21,7 @@ env:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -30,7 +30,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets -- -D warnings
+      # フォントが要るテスト(nekomoji-wgpu の結合テスト)を飛ばさずに動かす。
+      # NEKOMOJI_REQUIRE_FONT があると、フォントが見つからないテストは飛ばさずに失敗する
+      - name: 和文フォント(Noto Sans/Serif CJK)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          ls -l /usr/share/fonts/opentype/noto/
       - run: cargo test
+        env:
+          NEKOMOJI_REQUIRE_FONT: "1"
       - name: rustdoc
         run: cargo doc -p nekomoji --no-deps
         env:

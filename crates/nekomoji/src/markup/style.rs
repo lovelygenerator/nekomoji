@@ -1,5 +1,7 @@
 //! 文字の見た目と速さ。範囲タグの入れ子で決まる。
 
+use crate::text::metrics::FontRef;
+
 /// 文字の見た目と速さ。範囲タグの入れ子で決まる。
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -8,8 +10,10 @@ pub struct Style {
     pub color: Option<String>,
     /// 文字の大きさの倍率(1.0 が標準)
     pub size: f32,
-    /// 太字
+    /// 太字(`[b]`)。描画側は太字の書体か、無ければ字形を太らせて描く
     pub bold: bool,
+    /// 斜体(`[i]`)。描画側は斜体の書体か、無ければ字形を傾けて描く
+    pub italic: bool,
     /// 文字送りの速さの倍率(1.0 が標準。大きいほど速い)
     pub speed: f32,
     /// 文字エフェクト(外側のタグから順)
@@ -33,6 +37,9 @@ pub struct Style {
     /// 文字送りの音(`[blip]`)。`None` はタグの外([`crate::RevealOptions::blip`] に従う)、
     /// 空の文字列は `[blip]`(設定の音の ID)、`"off"` は `[blip off]`(鳴らさない)、ほかは音の ID
     pub blip: Option<String>,
+    /// 書体の名前(`[font 名前]`)。`None` はタグの外([`crate::LayoutOptions::font`] に従う)。
+    /// 名前は描画側が登録した書体の名前で、送り幅は [`crate::FontMetrics::advance_in`] で測る
+    pub font: Option<String>,
 }
 
 impl Default for Style {
@@ -41,6 +48,7 @@ impl Default for Style {
             color: None,
             size: 1.0,
             bold: false,
+            italic: false,
             speed: 1.0,
             effects: Vec::new(),
             baseline: Baseline::Normal,
@@ -52,6 +60,7 @@ impl Default for Style {
             shadow: None,
             align: None,
             blip: None,
+            font: None,
         }
     }
 }
@@ -203,6 +212,19 @@ pub enum Baseline {
 }
 
 impl Style {
+    /// この文字を組む書体の名前。`[font]` の中ならその名前、外なら `default`
+    /// ([`crate::LayoutOptions::font`])。組版・線・描画命令はこれで決める。
+    pub(crate) fn font_or<'a>(&'a self, default: Option<&'a str>) -> Option<&'a str> {
+        self.font.as_deref().or(default)
+    }
+
+    /// この文字を組む書体([`Style::font_or`] の名前と、太字・斜体)。送り幅・線はこれで測る。
+    pub(crate) fn font_ref<'a>(&'a self, default: Option<&'a str>) -> FontRef<'a> {
+        FontRef::new(self.font_or(default))
+            .bold(self.bold)
+            .italic(self.italic)
+    }
+
     /// 字の大きさ(上付き・下付きなら 0.6 を掛けた値)。
     ///
     /// [`Style::size`] は周りの文字と揃える大きさ(行の高さ・ベースラインの基準)として残る。

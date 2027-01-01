@@ -22,7 +22,7 @@ use nekomoji::{
 };
 use nekomoji_wgpu::{
     atlas::Atlas, build_quads_into, surface_config, Built, FontSet, Placement, Renderer,
-    TextWindow, DEFAULT_ATLAS_SIZE,
+    TextWindow, TextWindowExt, DEFAULT_ATLAS_SIZE,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -97,10 +97,10 @@ impl Game {
         self.window = window_for(screen, scale, self.font.base_px);
         self.opts = self.window.layout_options(self.opts.clone());
         self.place = self.window.placement(self.place.clone());
-        let state = self.reveal.state(); // 進み具合を控える
         self.layout = Layout::build(&self.script, &self.font, &self.opts, &self.vars);
-        self.reveal = Reveal::new(&self.layout, RevealOptions::default());
-        self.reveal.restore(state);
+        let mut reveal = Reveal::new(&self.layout, RevealOptions::default());
+        reveal.resume_from(&self.reveal); // ページ割りが変わっても、同じ文字から続ける
+        self.reveal = reveal;
         Ok(())
     }
 
@@ -128,6 +128,7 @@ impl Game {
 
     /// 手順 5: 四角形にして GPU へ送る。アトラスが満杯なら大きくして組み立て直す。
     fn prepare(&mut self, gfx: &mut Gfx) {
+        self.atlas.begin_frame();
         for _ in 0..2 {
             build_quads_into(
                 &self.layout,

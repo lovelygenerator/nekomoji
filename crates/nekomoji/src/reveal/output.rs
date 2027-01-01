@@ -1,7 +1,7 @@
 //! 時間割の項目と、描画側に渡す描画命令の型。
 
 use crate::layout::TcyPlace;
-use crate::markup::{Outline, Shadow, TextEvent};
+use crate::markup::TextEvent;
 use crate::text::metrics::LineKind;
 
 /// 時間割の1項目。
@@ -46,10 +46,15 @@ pub struct GlyphInstance {
     pub baseline_size: f32,
     /// ベースラインのずらし(全角1文字を 1.0 とする単位、上向きが正。縦書きでは右向きが正)
     pub rise: f32,
-    /// 色
-    pub color: Option<String>,
-    /// 太字
+    /// スタイルの番号([`Layout::styles`](crate::Layout::styles) の添字)。色・縁取り・影・書体は
+    /// スタイルから引く([`Layout::style_of`](crate::Layout::style_of)・
+    /// [`Layout::font_of_style`](crate::Layout::font_of_style))。毎フレーム文字列を写さないように、
+    /// 描画命令には番号だけを持たせる
+    pub style: usize,
+    /// 太字(`[b]`。[`crate::Style::bold`] と同じ)
     pub bold: bool,
+    /// 斜体(`[i]`。[`crate::Style::italic`] と同じ)
+    pub italic: bool,
     /// 不透明度(0.0〜1.0)
     pub alpha: f32,
     /// エフェクトによるずれ(全角1文字を 1.0 とする単位。y は下向きが正)
@@ -60,12 +65,6 @@ pub struct GlyphInstance {
     pub tcy: Option<TcyPlace>,
     /// 発光の強さ(0.0 で光らない。`[glow]` の強さを掛けた値)。描画側は文字の色の光を後ろに描く
     pub glow: f32,
-    /// 縁取り([`Style::outline`](crate::Style::outline) と同じ)。描画側は文字の後ろに字形を太らせた形を塗る。
-    /// 不透明度は `alpha` に従い、動きの強さ([`Motion`](crate::Motion))の影響は受けない
-    pub outline: Option<Outline>,
-    /// 影([`Style::shadow`](crate::Style::shadow) と同じ)。描画側は文字の後ろに、ずらした字形を塗る。
-    /// 不透明度は `alpha` に従い、動きの強さの影響は受けない
-    pub shadow: Option<Shadow>,
     /// 文中のアイコン(`[icon id]`)なら、その ID([`crate::Glyph::icon`] と同じ)。描画側は字形の代わりに
     /// アイコンの絵を描く(位置・不透明度・ずれ・回転は文字と同じに扱う)
     pub icon: Option<String>,

@@ -1,0 +1,50 @@
+[package]
+name = "nekomoji-bevy"
+description = "Bevy adapter for nekomoji (Japanese text layout and reveal effects as a 2D mesh)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/nekomoji-bevy"
+readme = "README.md"
+keywords = ["japanese", "bevy", "text-rendering", "gamedev", "nekomoji"]
+categories = ["rendering", "game-development", "graphics"]
+# crates.io にはまだ出さない(公開の準備ができたら外す)
+publish = false
+# Bevy 0.20 の要求に合わせる(コアの MSRV 1.75 とは別)
+rust-version = "1.97.1"
+# 同梱しない: tests と examples は、リポジトリのフォント(assets/・examples/)を使うため
+exclude = ["tests/*", "examples/*"]
+
+[dependencies]
+nekomoji = { workspace = true }
+# フォント・アトラス・四角形(GPU 非依存)。wgpu には直接依存しない
+nekomoji-render = { workspace = true }
+# Mesh2d と独自の Material2d で描く。要る機能だけを有効にする(窓・入力・音は利用者が選ぶ)
+bevy = { version = "0.20", default-features = false, features = [
+    "std",
+    "bevy_asset",
+    "bevy_color",
+    "bevy_image",
+    "bevy_mesh",
+    "bevy_shader",
+    "bevy_camera",
+    "bevy_window",
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_sprite_render",
+] }
+
+[dev-dependencies]
+# examples(minimal)で窓を開く・キーとマウスを受ける。Linux は x11 だけ(wayland は開発用のパッケージが要るため)
+bevy = { version = "0.20", default-features = false, features = [
+    "bevy_winit",
+    "bevy_log",
+    "x11",
+    "webgl2",
+    "multi_threaded",
+] }
+# tests/offscreen.rs が、描いた画面を PNG に書き出して目で確かめるときだけに使う(ライブラリには入らない)
+png = "0.17"
+# tests/offscreen.rs を、Vulkan の無い環境(Mesa の OpenGL ES だけ)でも動かす。Bevy が使う wgpu に GLES のバックエンドを足すだけ
+wgpu = { version = "30", default-features = false, features = ["gles"] }

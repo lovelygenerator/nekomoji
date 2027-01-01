@@ -54,6 +54,10 @@ pub enum WaitPlan {
 }
 
 /// 猫モードの計算。[`Layout`] ごとに作る(ページごとの入力待ちのちょっかいを先に決める)。
+///
+/// 画面の大きさが変わったときなど、`Layout` を組み直したら `Neko` も作り直す。先に決めた
+/// ちょっかいは文字の番号で持っているので、別の `Layout` を渡すと相手の文字がずれる
+/// (番号がページの文字の数を超えるちょっかいは出さない。パニックはしない)。
 #[derive(Debug, Clone)]
 pub struct Neko {
     mode: NekoMode,
@@ -284,10 +288,12 @@ impl Neko {
         ) {
             let at = done + KNOCK_HIT;
             match plan {
-                WaitPlan::Drop(range) => {
+                // 別の `Layout` で作った `Neko` では、範囲がこのページに無いことがある
+                WaitPlan::Drop(range) if range.end <= page.glyphs.len() => {
                     let ruby = unit_of(page, range.start).1;
                     hits.push((at, range.clone(), ruby, Flight::Drop));
                 }
+                WaitPlan::Drop(_) => {}
                 WaitPlan::Burst => {
                     let seed = self.mode.seed ^ 0x6275_7273_7421;
                     hits.extend(burst(page, seed, pi, w.x, w.line, at));

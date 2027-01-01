@@ -6,6 +6,7 @@ mod tag;
 use std::ops::Range;
 
 use super::error::{ErrorKind, ParseError};
+use super::options::ParseOptions;
 use super::script::{Item, Script};
 use super::style::Style;
 
@@ -41,18 +42,28 @@ struct Parser {
     errors: Vec<ParseError>,
     /// エラーになった開きタグの名前。対応する閉じタグは黙って読み捨てる(エラーを連鎖させない)
     failed: Vec<String>,
+    /// 解析の設定(`[font]` に書ける書体の名前)
+    opts: ParseOptions,
 }
 
 /// マークアップを解析する。
 ///
-/// - 範囲タグ: `[ruby よみ]…[/ruby]` `[color 名前]` `[size 倍率]` `[b]` `[speed 倍率]` `[shake 強さ? 秒?]` `[wave 強さ? 秒?]` `[fade 秒?]` `[neko hop 強さ?]` `[glow 種類? 強さ? 秒?]` `[outline 色? 太さ?]` `[shadow 色? x? y?]` `[sup]` `[sub]` `[s]` `[u]` `[em 記号?]` `[tcy]` `[mark id]` `[align 揃え]` `[blip 音?]`
+/// - 範囲タグ: `[ruby よみ]…[/ruby]` `[color 名前]` `[size 倍率]` `[b]` `[speed 倍率]` `[shake 強さ? 秒?]` `[wave 強さ? 秒?]` `[fade 秒?]` `[neko hop 強さ?]` `[glow 種類? 強さ? 秒?]` `[outline 色? 太さ?]` `[shadow 色? x? y?]` `[sup]` `[sub]` `[s]` `[u]` `[em 記号?]` `[tcy]` `[mark id]` `[align 揃え]` `[blip 音?]` `[font 名前]`
 /// - 単独タグ: `[wait 秒]` `[l]` `[p]` `[br]` `[icon id 幅?]` `[var 名前]`(変数) `[voice id]` `[se id]` `[event 名前 引数...]`
 /// - 文字の `[` `]` は二重にする(`[[` `]]`)。`{` `}` は普通の文字
 /// - ソースの改行は `[br]` と同じ
 ///
 /// 最初に見つけたエラーを返す。すべてのエラーを集めるには [`parse_all`]。
 pub fn parse(src: &str) -> Result<Script, ParseError> {
-    run(src).map_err(|mut errors| errors.swap_remove(0))
+    parse_with(src, &ParseOptions::default())
+}
+
+/// 設定を渡してマークアップを解析する。[`parse`] と同じく最初に見つけたエラーを返す。
+///
+/// [`ParseOptions::fonts`] を渡すと、`[font 名前]` の知らない名前を
+/// [`ErrorKind::UnknownFont`] にする(台本を確かめる道具が、行・桁つきで出せるように)。
+pub fn parse_with(src: &str, opts: &ParseOptions) -> Result<Script, ParseError> {
+    run(src, opts).map_err(|mut errors| errors.swap_remove(0))
 }
 
 /// マークアップを解析し、エラーをすべて集める。
@@ -75,14 +86,19 @@ pub fn parse(src: &str) -> Result<Script, ParseError> {
 /// assert_eq!(at, vec![(1, 1), (1, 14), (1, 30)]);
 /// ```
 pub fn parse_all(src: &str) -> Result<Script, Vec<ParseError>> {
-    run(src).map_err(|mut errors| {
+    parse_all_with(src, &ParseOptions::default())
+}
+
+/// 設定を渡してマークアップを解析し、エラーをすべて集める([`parse_all`] と [`parse_with`] を合わせたもの)。
+pub fn parse_all_with(src: &str, opts: &ParseOptions) -> Result<Script, Vec<ParseError>> {
+    run(src, opts).map_err(|mut errors| {
         errors.sort_by_key(|e| (e.line, e.col));
         errors
     })
 }
 
 /// 解析する。エラーは見つけた順。
-fn run(src: &str) -> Result<Script, Vec<ParseError>> {
+fn run(src: &str, opts: &ParseOptions) -> Result<Script, Vec<ParseError>> {
     let mut chars = Vec::new();
     let (mut line, mut col) = (1, 1);
     for (byte, ch) in src.char_indices() {
@@ -112,6 +128,7 @@ fn run(src: &str) -> Result<Script, Vec<ParseError>> {
         text_style: 0,
         errors: Vec::new(),
         failed: Vec::new(),
+        opts: opts.clone(),
     };
     p.run();
     if p.errors.is_empty() {

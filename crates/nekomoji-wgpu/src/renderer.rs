@@ -1,7 +1,7 @@
 //! wgpu のパイプラインと描画。
 
-use crate::atlas::Atlas;
-use crate::quads::Quad;
+use nekomoji_render::atlas::Atlas;
+use nekomoji_render::quads::Quad;
 use wgpu::util::DeviceExt;
 
 /// 画面(サーフェス)の形式を選ぶ。sRGB の付かない 8bit の形式
@@ -29,10 +29,6 @@ pub fn surface_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::TextureFo
         .find(|f| matches!(f, Bgra8Unorm | Rgba8Unorm))
         .or_else(|| formats.first().copied())
 }
-
-/// アトラスの一辺の既定(px)。[`Atlas::new`]・[`Renderer::new`] に同じ値を渡す。
-/// 足りなくなれば [`Atlas::make_room`] が大きくするので、最初は小さくてよい。
-pub const DEFAULT_ATLAS_SIZE: u32 = 1024;
 
 /// サーフェスの設定を作る。大きさ `size`(幅, 高さ。0 は 1 にする)と、色が明るくならない形式
 /// ([`surface_format`])を選ぶ。そのまま `surface.configure(&device, &config)` に渡せる。

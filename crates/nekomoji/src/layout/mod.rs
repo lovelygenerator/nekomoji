@@ -44,6 +44,8 @@ pub struct Layout {
     pub missing_vars: Vec<String>,
     /// 本文に出てきた変数の名前(出てきた順・重複なし)。[`Glyph::var`] はこの添字
     pub vars: Vec<String>,
+    /// 既定の書体の名前([`LayoutOptions::font`] と同じ)
+    pub font: Option<String>,
 }
 
 impl Layout {
@@ -67,7 +69,59 @@ impl Layout {
             styles: script.styles.clone(),
             missing_vars: missing,
             vars: used,
+            font: opts.font.clone(),
         }
+    }
+
+    /// スタイルの番号([`crate::GlyphInstance::style`]・[`Glyph::style`])のスタイル。
+    /// 範囲の外の番号には既定のスタイルを返す。
+    ///
+    /// ```
+    /// # use nekomoji::{parse, CellMetrics, Layout, LayoutOptions, Reveal, RevealOptions, Vars};
+    /// let script = parse("[color red]赤[/color]").unwrap();
+    /// let layout = Layout::build(&script, &CellMetrics, &LayoutOptions::default(), &Vars::new());
+    /// let mut reveal = Reveal::new(&layout, RevealOptions::default());
+    /// reveal.skip();
+    /// let g = &reveal.glyphs(&layout)[0];
+    /// assert_eq!(layout.style_of(g.style).color.as_deref(), Some("red"));
+    /// ```
+    pub fn style_of(&self, style: usize) -> &Style {
+        static DEFAULT: std::sync::OnceLock<Style> = std::sync::OnceLock::new();
+        self.styles
+            .get(style)
+            .unwrap_or_else(|| DEFAULT.get_or_init(Style::default))
+    }
+
+    /// スタイルの番号の文字を描く書体の名前。`[font]` の中ならその名前、外なら [`Layout::font`]。
+    /// `None` は描画側の本命の書体。
+    pub fn font_of_style(&self, style: usize) -> Option<&str> {
+        self.style_of(style).font_or(self.font.as_deref())
+    }
+
+    /// 本文が使う名前つきの書体(`[font]` と [`Layout::font`])の名前。重ねずに、最初に出てくる順。
+    /// 本命の書体(`None`)は含めない。場面を切り替えるときに、描画側が書体を先に開く・閉じるのに使う。
+    ///
+    /// ```
+    /// # use nekomoji::{parse, CellMetrics, Layout, LayoutOptions, Vars};
+    /// let script = parse("あ[font hand]い[/font][font mono]う[/font][font hand]え[/font]").unwrap();
+    /// let layout = Layout::build(&script, &CellMetrics, &LayoutOptions::default(), &Vars::new());
+    /// assert_eq!(layout.fonts(), ["hand", "mono"]);
+    /// ```
+    pub fn fonts(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        let glyphs = self.pages.iter().flat_map(|p| &p.glyphs);
+        for name in glyphs.filter_map(|g| self.font_of(g)) {
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+        out
+    }
+
+    /// グリフを描く書体の名前。`[font]` の中ならその名前、外なら [`Layout::font`]。
+    /// `None` は描画側の本命の書体。ルビ・圏点は親文字の書体で描く。
+    pub fn font_of(&self, glyph: &Glyph) -> Option<&str> {
+        self.font_of_style(glyph.style)
     }
 
     /// グリフが入っている名前付きの範囲の ID(外側から順)。

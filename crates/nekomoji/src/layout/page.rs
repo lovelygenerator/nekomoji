@@ -52,6 +52,8 @@ pub struct Glyph {
     /// 文中のアイコン(`[icon id]`)なら、その ID。`ch` は [`ICON_CHAR`]。
     /// 絵は描画側が描き、字の枠(`x`〜`x + width`、行の高さは字の大きさ)に収める
     pub icon: Option<String>,
+    /// 始めの半角の引用符 `"` か。終わりと同じ文字なので、段落の中の順番で決めた向きを文字送りへ渡す
+    pub(crate) opens_quote: bool,
 }
 
 /// 文中のアイコン(`[icon]`)のグリフの文字(U+FFFC OBJECT REPLACEMENT CHARACTER)。
@@ -180,8 +182,21 @@ fn short_ruby_fits(base: &str, reading: &str) -> bool {
             .any(|c| "《》[]".contains(c) || (c.is_whitespace() && c != ' ' && c != '\u{3000}'))
 }
 
+/// 文字の `[` `]` を二重にして足す(マークアップとして読み戻せるように)。
+fn push_escaped(out: &mut String, text: &str) {
+    for c in text.chars() {
+        out.push(c);
+        if c == '[' || c == ']' {
+            out.push(c);
+        }
+    }
+}
+
 impl Page {
     /// バックログ用のテキスト。行ごとに改行し、ルビは `｜親文字《よみ》` で書く。
+    ///
+    /// マークアップとして読み戻せる形で出す(もう一度 [`parse`](crate::parse) して組めば、ルビ付きの
+    /// バックログを描ける)。そのため、文字の `[` `]` は二重(`[[` `]]`)にして出す。
     ///
     /// 見た目の演出(猫が飛ばした文字など)には影響されない。
     pub fn text(&self) -> String {
@@ -214,18 +229,15 @@ impl Page {
                         out.push_str("[ruby ");
                         out.push_str(&r.text);
                         out.push(']');
-                        for c in base.chars() {
-                            out.push(c);
-                            if c == '[' || c == ']' {
-                                out.push(c);
-                            }
-                        }
+                        push_escaped(&mut out, &base);
                         out.push_str("[/ruby]");
                     }
                     i = stop.max(i + 1);
                 } else {
-                    out.push(self.glyphs[i].ch);
-                    out.push_str(&self.glyphs[i].tail);
+                    let g = &self.glyphs[i];
+                    let mut buf = [0; 4];
+                    push_escaped(&mut out, g.ch.encode_utf8(&mut buf));
+                    push_escaped(&mut out, &g.tail);
                     i += 1;
                 }
             }

@@ -6,6 +6,9 @@ use super::line_class::{line_class, LineClass};
 ///
 /// 分類は UAX #14 を JIS X 4051 の和文の約物に合わせて読み替えたもので、マークアップの仕様
 /// (`docs/markup.md` の「組版の規則」)の表と同じ。[`Layout::build`](crate::Layout::build) の禁則もこの判定に従う。
+/// ただし組版では、数の符号として語の頭にあるハイフン(`-5`)は行頭に置ける(この判定は文字1つを
+/// 見るだけなので、ハイフンはいつも `true`)。半角の引用符 `"` は、段落の中で組にして始めと終わりを
+/// 決めるので、この判定では `false`。
 pub fn is_line_start_forbidden(ch: char) -> bool {
     matches!(
         line_class(ch),

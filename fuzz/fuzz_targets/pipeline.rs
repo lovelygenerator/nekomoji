@@ -1,13 +1,14 @@
 //! 解析 → レイアウト → 文字送り → 猫モードを通す。
 //!
-//! 先頭の 4 バイトで設定を選び、残りをマークアップとして読む。
+//! 先頭の 4 バイトで設定を選び、残りをマークアップとして読む。書体の名前の一覧を渡す解析
+//! (`parse_with`)と、既定の書体(`LayoutOptions::font`)も試す。
 //! `cargo +nightly fuzz run pipeline`
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use nekomoji::{
-    parse, CellMetrics, Kinsoku, Layout, LayoutOptions, Neko, NekoMode, Reveal, RevealOptions,
-    Vars, Writing,
+    parse, parse_all_with, parse_with, CellMetrics, Kinsoku, Layout, LayoutOptions, Neko, NekoMode,
+    ParseOptions, Reveal, RevealOptions, Vars, Writing,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -18,7 +19,20 @@ fuzz_target!(|data: &[u8]| {
     let Ok(src) = std::str::from_utf8(rest) else {
         return;
     };
-    let Ok(script) = parse(src) else {
+    // 書体の名前の一覧を渡す解析。parse_with のエラーは parse_all_with のエラーの1つ
+    let fonts = ParseOptions::default().fonts(["hand", "mono"]);
+    let with_fonts = parse_with(src, &fonts);
+    match (&with_fonts, parse_all_with(src, &fonts)) {
+        (Ok(_), Ok(_)) => {}
+        (Err(e), Err(all)) => assert!(all.contains(e)),
+        _ => panic!("parse_with と parse_all_with で成否が違う"),
+    }
+    let parsed = if head[3] & 1 == 0 {
+        parse(src)
+    } else {
+        with_fonts
+    };
+    let Ok(script) = parsed else {
         return;
     };
     let opts = LayoutOptions::default()
@@ -41,6 +55,11 @@ fuzz_target!(|data: &[u8]| {
         .punct_squeeze(head[0] & 8 == 0)
         .latin_space(f32::from(head[0] >> 4) * 0.1)
         .justify(head[2] & 4 == 0);
+    let opts = if head[2] & 8 == 0 {
+        opts
+    } else {
+        opts.font("hand")
+    };
     let layout = Layout::build(&script, &CellMetrics, &opts, &Vars::new());
     let neko = Neko::new(
         &layout,

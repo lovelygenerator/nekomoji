@@ -5,7 +5,7 @@
 //!     [--at 0.5,1,end] [--page 0] [--vertical] [--width 18] [--lines N] [--justify] \
 //!     [--no-tsume] [--wao 0.25] [--indent novel|dialogue|both] [--align start|center|end] [--px 36] [--size 800x320] [--index N] [--fallback <フォント>] [--neko] [--seed N] [--knock P] [--burst P] [--punch P] \
 //!     [--set 変数=値] [--grid] [--marks] [--box] [--motion full|reduced|off] \
-//!     [--outline] [--shadow] [--bg #rrggbb] [--palt] [--icon id=絵.png]... [--cursor-icon id]
+//!     [--outline] [--shadow] [--bg #rrggbb] [--palt] [--icon id=絵.png]... [--cursor-icon id] [--face 名前=フォント]... [--variant 書体:種類=フォント]... [--font 名前]
 //! ```
 //!
 //! `--at` の時刻ごとに 1 コマ描き、縦に並べて 1 枚の PNG にする(既定は `end`)。
@@ -17,19 +17,23 @@
 //! `--marks` で名前付きの範囲(`[mark id]`)を薄く塗り、`--box` で文字に合わせたテキストボックスの枠を描く。
 //! `--outline`・`--shadow` で縁取り・影の既定(`Placement::outline`・`shadow`)を付け、`--bg` で背景の色を変える。
 //! `--palt` で仮名をプロポーショナルに詰める(`FontSet::with_proportional`。フォントの `palt`・`vpal` を使う)。
+//! `--face 名前=フォント`(繰り返し可。フォントは ttf/otf/ttc のパスで、ttc は先頭)で、`[font 名前]` の書体を足す
+//! (`FontSet::with_face`)。台本の知らない書体の名前はエラーにする。`--variant 書体:種類=フォント`(繰り返し可。
+//! 種類は bold・italic・bolditalic、書体を空にすると本命)で、`[b]`・`[i]` の書体を足す(`FontSet::with_variant`)。`--font 名前` で本文の既定の書体にする(`LayoutOptions::font`)。
 //! `--icon id=絵.png`(繰り返し可)で、`[icon id]` の絵(PNG)を登録する。登録していない `[icon]` は緑の枠で場所だけ示す。
 //! `--cursor-icon id` で、入力待ちのカーソルを登録したアイコンにする(`Placement::cursor_icon`。猫モードでは肉球の代わり)。
 //! GPU が無ければソフトウェア実装(lavapipe など)を使う。PNG は依存を足さずに無圧縮で書く。
 
 mod common {
+    pub mod faces;
     pub mod icons;
     pub mod sysfont;
 }
 
-use common::{icons, sysfont};
+use common::{faces, icons, sysfont};
 use nekomoji::{
-    parse, Align, Indent, Layout, LayoutOptions, Motion, Neko, NekoMode, Outline, Reveal,
-    RevealOptions, Shadow, Vars, WaitKind, Writing,
+    parse_with, Align, Indent, Layout, LayoutOptions, Motion, Neko, NekoMode, Outline,
+    ParseOptions, Reveal, RevealOptions, Shadow, Vars, WaitKind, Writing,
 };
 use nekomoji_wgpu::{
     atlas::Atlas, build_neko_quads, build_overlay, build_quads, build_rects, quads::parse_color,
@@ -66,6 +70,10 @@ struct Args {
     icons: Vec<String>,
     /// 入力待ちのカーソルのアイコンの ID
     cursor_icon: Option<String>,
+    /// 名前つきの書体(`名前=パス` の並び)
+    faces: Vec<String>,
+    /// 太字・斜体の書体(`書体:種類=パス` の並び)
+    variants: Vec<String>,
 }
 
 fn usage() -> ! {
@@ -73,7 +81,7 @@ fn usage() -> ! {
         "使い方: snapshot [<フォント>] <.neko> -o <出力.png> [--at 0.5,1,end] [--page N] [--vertical] \
          [--width N] [--lines N] [--justify] [--no-tsume] [--wao 比] [--indent novel|dialogue|both] [--align start|center|end] [--px N] [--size WxH] [--index N] \
          [--fallback <フォント>] [--neko] [--seed N] [--knock P] [--burst P] [--punch P] [--set 変数=値] [--grid] [--marks] [--box] [--motion full|reduced|off] \
-         [--outline] [--shadow] [--bg #rrggbb] [--palt] [--icon id=絵.png]... [--cursor-icon id]"
+         [--outline] [--shadow] [--bg #rrggbb] [--palt] [--icon id=絵.png]... [--cursor-icon id] [--face 名前=フォント]... [--font 名前]"
     );
     std::process::exit(2);
 }
@@ -103,6 +111,8 @@ fn parse_args() -> Args {
         palt: false,
         icons: Vec::new(),
         cursor_icon: None,
+        faces: Vec::new(),
+        variants: Vec::new(),
         bg: [0.08, 0.08, 0.12],
     };
     let mut width_set = false;
@@ -137,6 +147,9 @@ fn parse_args() -> Args {
             "--shadow" => a.shadow = true,
             "--palt" => a.palt = true,
             "--icon" => a.icons.push(val()),
+            "--face" => a.faces.push(val()),
+            "--variant" => a.variants.push(val()),
+            "--font" => a.layout = a.layout.clone().font(val()),
             "--cursor-icon" => a.cursor_icon = Some(val()),
             "--bg" => a.bg = parse_color(&val()).unwrap_or_else(|| usage()),
             "--motion" => {
@@ -247,7 +260,16 @@ fn main() {
         eprintln!("フォントを解釈できない: {e}");
         std::process::exit(2)
     });
-    let script = parse(a.script.trim_end()).unwrap_or_else(|e| {
+    let font = faces::add(font, &a.faces, &a.variants).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2)
+    });
+    let parse_opts = if a.faces.is_empty() {
+        ParseOptions::default()
+    } else {
+        ParseOptions::default().fonts(font.face_names())
+    };
+    let script = parse_with(a.script.trim_end(), &parse_opts).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(1)
     });

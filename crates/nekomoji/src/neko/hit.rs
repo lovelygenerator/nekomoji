@@ -44,7 +44,9 @@ pub(super) fn unit_of(page: &Page, i: usize) -> (Range<usize>, Option<usize>) {
             return (r.first_glyph..r.first_glyph + r.glyph_count, Some(ri));
         }
     }
-    let g = &page.glyphs[i];
+    let Some(g) = page.glyphs.get(i) else {
+        return (i..i + 1, None);
+    };
     if g.tcy.is_some() {
         let same = |p: &crate::layout::Glyph| p.tcy.is_some() && p.line == g.line && p.x == g.x;
         let mut start = i;

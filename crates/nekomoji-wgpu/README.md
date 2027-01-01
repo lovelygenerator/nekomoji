@@ -35,8 +35,9 @@ Vec<Quad>
 
 ## 機能
 
-- **動的なグリフのアトラス**: 画面に出てきた文字だけを置きます。満杯になったら大きくして置き直します(GPU に依存しない部分は単体でテストできます)
+- **動的なグリフのアトラス**: 画面に出てきた文字だけを置きます。満杯になったら、使っていない字形の場所を空けるか、大きくして置き直します(GPU に依存しない部分は単体でテストできます)
 - **フォントの連鎖**: 本命のフォントに無い字形を、足した順に代わりのフォントで探します。縦書き用の字形(GSUB の `vert` / `vrt2`)と仮名のプロポーショナル詰め(GPOS の `palt` / `vpal`)に対応します
+- **書体の切り替え・太字・斜体**: `[font 名前]` の書体(`FontSet::with_face`)と、`[b]` `[i]` の書体(`FontSet::with_variant`)で描きます。太字・斜体の書体が無ければ、普通の字形を太らせる・傾けて描きます
 - **ルビ・圏点・縦書き・縦中横・上付き/下付き・取り消し線/下線**
 - **縁取り・影・発光**、揺れ・波・フェード・回転・不透明度
 - **文中のアイコン `[icon]`**: RGBA の絵を `Atlas::icons_mut()` に登録すると、字の枠に収めて描きます(色・縁取り・影・発光は効きません)。未登録の ID は何も描かず、`Built::missing_icons` で知らせます
@@ -75,8 +76,8 @@ cargo run -p nekomoji-wgpu --example minimal -- <日本語フォント>
 
 ```toml
 [dependencies]
-nekomoji = "0.1"
-nekomoji-wgpu = "0.1"
+nekomoji = "0.2"
+nekomoji-wgpu = "0.2"
 wgpu = "30"
 ```
 
@@ -156,6 +157,8 @@ for event in reveal.advance(dt) {
 次に、四角形にして描きます。`Built` は毎フレーム使い回します。
 
 ```rust,ignore
+// 1 フレームに 1 度。満杯のとき、このフレームで使っていない字形の場所を置き直しに使える
+atlas.begin_frame();
 // 四角形にする。アトラスが満杯なら大きくして(または空にして)組み立て直す
 for _ in 0..2 {
     build_quads_into(&layout, &reveal, &font, &mut atlas, &place, &mut built);
@@ -166,10 +169,11 @@ for _ in 0..2 {
 }
 // GPU へ送って、開いてある描画パスに描く
 renderer.prepare(device, queue, &mut atlas, &built.quads, [画面の幅, 画面の高さ]);
-window.apply_scissor(&mut pass, [幅, 高さ]); // 窓の外へはみ出す字を切る(省いてもよい)
+window.apply_scissor(&mut pass, [幅, 高さ]); // 窓の外へはみ出す字を切る(省いてもよい。`use nekomoji_wgpu::TextWindowExt;` が要ります)
 renderer.draw(&mut pass);
 ```
 
+- `atlas.begin_frame()` はフレームの最初に 1 度だけ呼びます(窓が複数あっても 1 度)。アトラスが満杯になると、それより前のフレームでしか使っていない字形の場所を古い順に空けて置き直します。
 - 描画パス(`wgpu::RenderPass`)は、あなたが開きます。背景や窓の板を先に描き、そのあとにこの 2 行を呼ぶと、文字が上に重なります。
 - `renderer.draw` は 1 回の描画呼び出しです。アイコンも文字も、順序・回転・不透明度がそろいます。
 
@@ -194,13 +198,17 @@ if reveal.is_waiting() {
 let window = TextWindow::bottom([新しい幅, 新しい高さ], 200.0, 24.0, font.base_px).padding(16.0);
 let opts = window.layout_options(LayoutOptions::default());
 let place = window.placement(Placement::default());
-let state = reveal.state();                       // 進み具合を控える
 let layout = Layout::build(&script, &font, &opts, &vars);
+let old = reveal;                                 // 進み具合を引き継ぐ
 let mut reveal = Reveal::new(&layout, RevealOptions::default());
-reveal.restore(state);                            // 同じところから続ける
+reveal.resume_from(&old);                         // 同じ文字から続ける
 ```
 
+窓の大きさが変わると、自動改ページの位置も変わります。`resume_from` は本文の文字の位置で合わせるので、ページ割りが変わっても、読んでいたところから続きます(`state`・`restore` はページの番号と時刻で戻すので、同じ大きさの窓で組んだときに使います)。
+
 高解像度の画面(`scale_factor` が 1 でない)では、窓の矩形・余白・字の大きさに倍率を掛け(`window.scaled(scale)` が使えます)、フォントも `base_px * scale` で作り直します。
+
+字の大きさだけを変えるなら、フォントを作り直す代わりに配置で決められます(`window.placement(Placement::default()).px(新しい字の大きさ)`)。本文は字の大きさを単位にして組むので、同じフォントのまま違う大きさで描けます。和文フォントは開くのに時間とメモリがかかるので、窓の大きさに合わせて字の大きさを変えるときはこちらを使います。位置を求めるメソッド(`to_logical` など)に渡す `base_px` にも同じ値(`place.base_px(&font)`)を渡します。
 
 ## もう少し進んだ使い方
 
@@ -214,6 +222,50 @@ atlas.icons_mut().insert("heart", 幅, 高さ, &rgba)?; // rgba は 幅×高さ�
 
 - 登録していない ID は何も描かれず、`built.missing_icons` に ID が入ります。
 - 絵は字の枠に、縦横比を保って収まります。`[color]`・縁取り・影・発光は効きません(絵のまま)。透明度と回転・文字送りには従います。
+
+### 書体を替える(`[font]`)
+
+台本に `[font hand]拝啓[/font]` と書くと、その文字を名前 `hand` の書体で組んで描きます。書体は名前を付けて足します。
+
+```rust,ignore
+let font = FontSet::from_bytes(font_bytes, 0, px)?
+    .with_face("hand", hand_bytes, 0)?   // [font hand] の書体
+    .with_face("mono", mono_bytes, 0)?;
+// 台本の知らない書体の名前を、行・桁つきのエラーにする
+let opts = ParseOptions::default().fonts(font.face_names());
+let script = nekomoji::parse_with(src, &opts)?;
+// メッセージ窓ごとに本文の既定の書体を替える(手紙の窓など)
+let opts = window.layout_options(LayoutOptions::default().font("hand"));
+let layout = Layout::build(&script, &font, &opts, &vars);
+```
+
+- 書体に無い文字は、本命のフォント(`with_fallback` で足したものを含む)で描きます。ベースラインは本命にそろいます。
+- 書体は最初にその文字を測る・描くときに開きます。使わない書体はメモリをほとんど使いません(バイト列の写しだけ)。
+- ルビ・圏点・線は親文字の書体に従います。アトラスは書体ごとに別の字形として置きます。
+- 場面を切り替えるときは、`layout.fonts()`(本文が使う書体)に無い書体を閉じると、メモリを返せます。先に開いておくと、最初の文字で待ちません。
+
+```rust,ignore
+for name in font.face_names().map(str::to_owned).collect::<Vec<_>>() {
+    if layout.fonts().contains(&name.as_str()) {
+        font.load_face(&name); // 次の場面で使う書体を今開く
+    } else {
+        atlas.remove_face(font.face_key(Some(&name))); // アトラスの字形も捨てる
+        font.unload_face(&name);
+    }
+}
+```
+
+### 太字・斜体(`[b]`・`[i]`)
+
+太字・斜体のファイルがあれば、書体ごとに結び付けます。無い組み合わせは、普通の字形を太らせる・傾けて描きます(送り幅は普通の字形のまま)。
+
+```rust,ignore
+use nekomoji_wgpu::FaceStyle;
+let font = FontSet::from_bytes(font_bytes, 0, px)?
+    .with_variant(None, FaceStyle::Bold, bold_bytes, 0)?          // 本命の太字
+    .with_face("hand", hand_bytes, 0)?
+    .with_variant(Some("hand"), FaceStyle::Italic, hand_italic, 0)?; // hand の斜体
+```
 
 ### 入力待ちのカーソルをアイコンにする
 
@@ -246,16 +298,18 @@ build_neko_quads_into(&layout, &reveal, &neko, &font, &mut atlas, &place, &mut b
 
 `build_quads_into` の代わりに呼びます。見えない猫が文字をはじき、入力待ちでは肉球のカーソルが出ます(文字は戻ってきます。テキストは変わりません)。動きの強さは `reveal.set_motion(Motion::Reduced)` で弱め、`Motion::Off` で止められます。光や動きに弱い人のために、設定画面から選べるようにしておくことをおすすめします。
 
+`Neko` は `Layout` ごとに作ります。手順 7 のように `Layout` を組み直したときは、`Neko::new` も呼び直してください(ちょっかいの相手の文字を、組んだときの番号で覚えているためです)。
+
 ### セーブとロード
 
-`reveal.state()` が返す `RevealState` は、`to_string()` で文字列に、`parse()` で元に戻せます。ページと時刻、クリック待ちから進んだ時刻まで戻るので、見た目まで同じ状態から再開できます。
+`reveal.state()` が返す `RevealState` は、`to_string()` で文字列に、`parse()` で元に戻せます。ページと時刻、クリック待ちから進んだ時刻まで戻るので、見た目まで同じ状態から再開できます。ページの番号で戻すので、保存したときと同じ大きさの窓(1 行の幅と行数)で組んだ `Layout` に戻してください。
 
 ## うまくいかないとき
 
 | 症状 | 見るところ |
 |---|---|
 | 何も出ない | 描画パスの中で `renderer.draw` を呼んでいるか。`built.quads` が空でないか。`reveal.advance` で時間を進めているか |
-| 一部の文字が出ない | フォントにその字形があるか。`with_fallback` で代わりのフォントを足す。`built.overflow` が真ならアトラスが満杯(手順 5 の `make_room`) |
+| 一部の文字が出ない | フォントにその字形があるか(`[font]` の書体に無い文字は本命で描く)。`with_fallback` で代わりのフォントを足す。`built.overflow` が真ならアトラスが満杯(手順 5 の `make_room`) |
 | 色が明るく薄い | サーフェスの形式が sRGB になっている。`surface_config` か `surface_format` で選ぶ |
 | アイコンが出ない | `built.missing_icons` に ID が入っていないか。絵を `atlas.icons_mut()` に登録したか |
 | 文字が窓からはみ出す | `window.layout_options(...)` を `Layout::build` に渡したか。字の大きさ(`px`)がフォントの `base_px` と同じか |

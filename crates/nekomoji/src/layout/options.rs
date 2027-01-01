@@ -50,6 +50,9 @@ pub struct LayoutOptions {
     pub indent: Indent,
     /// 揃えの既定。`[align]` の無い段落に使う。既定は行頭揃え
     pub align: Align,
+    /// 既定の書体の名前。`[font]` の外の文字をこの書体で測る([`crate::FontMetrics::advance_in`])。
+    /// `None`(既定)は描画側の本命の書体。メッセージ窓ごとに書体を替えるときに使う
+    pub font: Option<String>,
 }
 
 /// 字下げ。単位は [`LayoutOptions::max_width`] と同じ(全角1文字 = 1.0)。負の数は 0 とみなす。
@@ -137,6 +140,13 @@ impl LayoutOptions {
         self.max_lines = value.into();
         self
     }
+
+    /// 既定の書体の名前([`LayoutOptions::font`])。本命の書体に戻すには `font` に `None` を入れる。
+    #[must_use]
+    pub fn font(mut self, name: impl Into<String>) -> Self {
+        self.font = Some(name.into());
+        self
+    }
 }
 
 impl Default for LayoutOptions {
@@ -154,6 +164,7 @@ impl Default for LayoutOptions {
             justify: false,
             indent: Indent::default(),
             align: Align::Start,
+            font: None,
         }
     }
 }

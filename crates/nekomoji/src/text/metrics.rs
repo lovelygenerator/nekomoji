@@ -22,6 +22,44 @@ pub fn default_line_metrics(kind: LineKind) -> (f32, f32) {
     }
 }
 
+/// 文字を組む書体: 名前(`[font 名前]`・[`crate::LayoutOptions::font`]。`None` は本命)と、
+/// 太字(`[b]`)・斜体(`[i]`)か。[`FontMetrics::advance_in`] などに渡す。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct FontRef<'a> {
+    /// 書体の名前。`None` は描画側の本命の書体
+    pub name: Option<&'a str>,
+    /// 太字
+    pub bold: bool,
+    /// 斜体
+    pub italic: bool,
+}
+
+impl<'a> FontRef<'a> {
+    /// 名前の書体(太字・斜体でない)。
+    pub fn new(name: Option<&'a str>) -> Self {
+        Self {
+            name,
+            bold: false,
+            italic: false,
+        }
+    }
+
+    /// 太字にする。
+    #[must_use]
+    pub fn bold(mut self, value: bool) -> Self {
+        self.bold = value;
+        self
+    }
+
+    /// 斜体にする。
+    #[must_use]
+    pub fn italic(mut self, value: bool) -> Self {
+        self.italic = value;
+        self
+    }
+}
+
 /// 文字の送り幅を返す。描画側(フォントを持つ側)が実装する。
 pub trait FontMetrics {
     /// 文字 `ch` を大きさ `size` で置いたときの送り幅
@@ -46,6 +84,28 @@ pub trait FontMetrics {
     fn line_metrics(&self, kind: LineKind, size: f32) -> (f32, f32) {
         let (y, t) = default_line_metrics(kind);
         (y * size, t * size)
+    }
+
+    /// 書体 `font`(名前・太字・斜体)で文字 `ch` を置いたときの送り幅。
+    ///
+    /// 既定は書体を見ずに [`FontMetrics::advance`] を返す。書体ごとに送り幅が変わる描画側は上書きする。
+    /// 組版は文字ごとに、[`crate::Style::font`] か、無ければ [`crate::LayoutOptions::font`] の名前と、
+    /// [`crate::Style::bold`]・[`crate::Style::italic`] で測る。
+    fn advance_in(&self, font: FontRef<'_>, ch: char, size: f32) -> f32 {
+        let _ = font;
+        self.advance(ch, size)
+    }
+
+    /// 書体 `font` での縦書きの行方向の送り。既定は書体を見ずに [`FontMetrics::vertical_advance`] を返す。
+    fn vertical_advance_in(&self, font: FontRef<'_>, ch: char, size: f32) -> f32 {
+        let _ = font;
+        self.vertical_advance(ch, size)
+    }
+
+    /// 書体 `font` の文字に引く線の位置と太さ。既定は書体を見ずに [`FontMetrics::line_metrics`] を返す。
+    fn line_metrics_in(&self, font: FontRef<'_>, kind: LineKind, size: f32) -> (f32, f32) {
+        let _ = font;
+        self.line_metrics(kind, size)
     }
 }
 

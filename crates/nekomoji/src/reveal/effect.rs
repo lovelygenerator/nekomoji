@@ -39,7 +39,7 @@ pub(super) fn glow_at(
     kind: GlowKind,
     age: f32,
     secs: f32,
-    t: f32,
+    t: f64,
     key: u32,
     motion: Motion,
 ) -> (f32, f32) {
@@ -75,9 +75,10 @@ pub(super) fn glow_at(
             } else {
                 FLICKER_WINDOW
             };
-            let window = (t / window_secs) as u32;
-            let r = (noise(key ^ 0x6e65_6f6e, window) + 1.0) / 2.0;
-            let flash = r < window_secs / secs && t - window as f32 * window_secs < 0.05;
+            let window = (t / f64::from(window_secs)) as u64;
+            let into = t - window as f64 * f64::from(window_secs);
+            let r = (noise(key ^ 0x6e65_6f6e, window as u32) + 1.0) / 2.0;
+            let flash = r < window_secs / secs && into < 0.05;
             // 瞬きの間のゆらぎは、なめらかに変わるだけにする(段差のある明滅を増やさない)。
             // 標準は 1 秒に 3 度・振れ幅 ±15%、控えめは 1 秒に 1 度・±5% の速さで値が移る
             let (rate, amp) = if motion == Motion::Reduced {
@@ -98,10 +99,11 @@ pub(super) fn glow_at(
 }
 
 /// 整数の点ごとの [`noise`] を、点の間でなめらかにつないだ -1.0〜1.0 の値。
-fn smooth_noise(key: u32, x: f32) -> f32 {
+fn smooth_noise(key: u32, x: f64) -> f32 {
     let x = x.max(0.0);
-    let i = x as u32;
-    let f = x - i as f32;
+    let whole = x as u64;
+    let f = (x - whole as f64) as f32;
+    let i = whole as u32;
     let f = f * f * (3.0 - 2.0 * f);
     let a = noise(key, i);
     let b = noise(key, i.wrapping_add(1));

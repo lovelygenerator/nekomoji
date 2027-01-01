@@ -20,6 +20,6 @@ pub use kinsoku::{
     is_line_start_forbidden, is_opening_bracket, is_wa,
 };
 pub use metrics::{
-    default_line_metrics, fallback_chars, is_wide, CellMetrics, FontMetrics, LineKind,
+    default_line_metrics, fallback_chars, is_wide, CellMetrics, FontMetrics, FontRef, LineKind,
 };
 pub use vertical::{vertical_form, VerticalForm, Writing};

@@ -28,7 +28,7 @@ impl Reveal {
         Some(Cursor {
             x,
             line,
-            since: (self.time - start).max(0.0),
+            since: (self.time - f64::from(start)).max(0.0) as f32,
             kind,
         })
     }
@@ -81,15 +81,14 @@ impl Reveal {
                 size: style.glyph_size(),
                 baseline_size: style.size,
                 rise: style.rise(),
-                color: style.color.clone(),
+                style: g.style,
                 bold: style.bold,
+                italic: style.italic,
                 alpha: m.alpha,
                 offset: m.offset,
                 rotation: m.rotation,
                 tcy: g.tcy,
                 glow: m.glow,
-                outline: style.outline.clone(),
-                shadow: style.shadow.clone(),
                 icon: g.icon.clone(),
             }
         }));
@@ -97,7 +96,8 @@ impl Reveal {
 
     /// 今のページの `i` 番目の文字の、エフェクトによる不透明度・ずれ・回転・発光。割り当てをしない。
     fn motion_at(&self, style: &Style, i: usize, flicker_key: u32) -> GlyphMotion {
-        let age = self.time - self.glyph_time(i);
+        // 時刻の差は `f64` で取る(長く待った後でも、出てからの秒数がなめらかに進む)
+        let age = (self.time - f64::from(self.glyph_time(i))) as f32;
         let mut m = GlyphMotion {
             alpha: 1.0,
             offset: (0.0, 0.0),
@@ -112,7 +112,7 @@ impl Reveal {
                     let amp = strength
                         * self.motion.amplitude()
                         * fading(age, motion_decay(decay, self.motion));
-                    let frame = (self.time * 30.0) as u32;
+                    let frame = (self.time * 30.0) as u64 as u32;
                     m.offset.0 += amp * 0.05 * noise(i as u32, frame);
                     m.offset.1 += amp * 0.05 * noise(i as u32 ^ 0x9e37, frame);
                 }
@@ -120,7 +120,8 @@ impl Reveal {
                     let amp = strength
                         * self.motion.amplitude()
                         * fading(age, motion_decay(decay, self.motion));
-                    m.offset.1 += amp * 0.1 * (self.time * 6.0 + i as f32 * 0.6).sin();
+                    let phase = self.time * 6.0 + f64::from(i as f32 * 0.6);
+                    m.offset.1 += amp * 0.1 * phase.sin() as f32;
                 }
                 Effect::NekoHop(amp) => {
                     // 左下から放物線で跳び上がり、少し傾いた姿勢から着地する

@@ -42,12 +42,15 @@ pub fn parse_motion(s: &str) -> Option<Motion> {
 }
 
 /// 字下げの「1行目\[,2行目以降\]」を読む。2行目以降を省くと `rest` のまま。
+///
+/// 0 以上 [`MAX_WIDTH`](crate::MAX_WIDTH) 以下の数だけを通す(幅と同じ上限。端末には字下げの分の
+/// 空白を出すので、大きな数をそのまま通すと出力が膨れ上がる)。
 pub fn parse_indent_pair(s: &str, rest: f32) -> Option<(f32, f32)> {
     let num = |v: &str| {
         v.trim()
             .parse::<f32>()
             .ok()
-            .filter(|v| v.is_finite() && *v >= 0.0)
+            .filter(|v| (0.0..=crate::MAX_WIDTH).contains(v))
     };
     match s.split_once(',') {
         Some((a, b)) => Some((num(a)?, num(b)?)),

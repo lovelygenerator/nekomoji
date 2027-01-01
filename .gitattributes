@@ -7,4 +7,5 @@
 *.otf binary
 *.ttc binary
 *.png binary
+*.gif binary
 *.wasm binary

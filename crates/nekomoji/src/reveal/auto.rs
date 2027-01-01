@@ -92,6 +92,6 @@ impl Reveal {
                 self.auto_wait(self.page, voice_len),
             ),
         };
-        self.time - start >= wait
+        self.time - f64::from(start) >= f64::from(wait)
     }
 }

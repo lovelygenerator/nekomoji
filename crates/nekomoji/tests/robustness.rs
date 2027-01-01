@@ -6,220 +6,12 @@
 //! より深く探すときは `fuzz/`(cargo-fuzz)を使う。
 
 use nekomoji::{
-    chars::graphemes, parse, parse_all, Align, Blip, CellMetrics, Indent, Kinsoku, Layout,
-    LayoutOptions, Motion, Neko, NekoMode, Reveal, RevealOptions, RevealState, TextEvent, Vars,
-    Writing,
+    chars::graphemes, parse, parse_all, Blip, CellMetrics, Layout, LayoutOptions, Motion, Neko,
+    NekoMode, Reveal, RevealOptions, RevealState, TextEvent, Vars,
 };
 
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.0 = x;
-        x
-    }
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-    fn unit(&mut self) -> f32 {
-        (self.next() % 10_000) as f32 / 10_000.0
-    }
-}
-
-/// 文字の断片。禁則に関わる文字・幅の違う文字・単独タグ・変数・エスケープを混ぜる。
-const ATOMS: &[&str] = &[
-    "あ",
-    "漢",
-    "ア",
-    "ｱ",
-    "a",
-    "Z",
-    "1",
-    "１",
-    "hello",
-    "it's",
-    " ",
-    "　",
-    "、",
-    "。",
-    "！",
-    "？",
-    "「",
-    "」",
-    "『",
-    "』",
-    "（",
-    "）",
-    "っ",
-    "ャ",
-    "ー",
-    "…",
-    "――",
-    "〜",
-    "🐈",
-    "e\u{301}",
-    "辻\u{E0100}",
-    "葛\u{FE00}",
-    "か\u{3099}",
-    "\u{3099}",
-    "\u{FE0F}",
-    "\u{200D}",
-    "👨\u{200D}👩\u{200D}👧",
-    "👍\u{1F3FD}",
-    "\u{1F1EF}\u{1F1F5}",
-    "\u{1F1EF}",
-    "1\u{FE0F}\u{20E3}",
-    "[tcy]1\u{FE0F}\u{20E3}[/tcy]",
-    "[ruby つじ]辻\u{E0100}[/ruby]",
-    "\t",
-    "\n",
-    "\n\n",
-    "[p]",
-    "[l]",
-    "[l][l]",
-    "[icon a]",
-    "[icon btn_b 2.5]",
-    "abcdefghijklmnopqrstuvwxyz0123456789",
-    "[br]",
-    "[wait 0.1]",
-    "[wait 0]",
-    "[voice v1]",
-    "[se s]",
-    "[event e a b]",
-    "[var name]",
-    "[var missing]",
-    "[var]",
-    "[var a b]",
-    "[ruby よ][var x][/ruby]",
-    "[tcy][var x][/tcy]",
-    "[[",
-    "]]",
-    "{",
-    "}",
-    "{name}",
-    "[ruby めいきゅう]迷宮[/ruby]",
-    "｜迷宮《めいきゅう》",
-    "|親《よみ》|",
-    "||《》|[b]|a《b》",
-    "[ruby ちょうちょう]蝶[/ruby]",
-    "[ruby a]bc[/ruby]",
-];
-
-/// 範囲タグ(開きと閉じ)。
-const RANGES: &[(&str, &str)] = &[
-    ("[color red]", "[/color]"),
-    ("[color #ff00ff]", "[/color]"),
-    ("[size 2]", "[/size]"),
-    ("[size 0.5]", "[/size]"),
-    ("[b]", "[/b]"),
-    ("[speed 3]", "[/speed]"),
-    ("[speed 0.1]", "[/speed]"),
-    ("[shake]", "[/shake]"),
-    ("[wave 2]", "[/wave]"),
-    ("[shake 1 0.8]", "[/shake]"),
-    ("[glow]", "[/glow]"),
-    ("[glow flicker 2]", "[/glow]"),
-    ("[glow breathe 1 0.5]", "[/glow]"),
-    ("[outline]", "[/outline]"),
-    ("[outline #ffffff 0.12]", "[/outline]"),
-    ("[shadow]", "[/shadow]"),
-    ("[shadow gray -0.05 0.1]", "[/shadow]"),
-    ("[wave 2 1]", "[/wave]"),
-    ("[fade 1]", "[/fade]"),
-    ("[neko hop]", "[/neko]"),
-    ("[neko hop 2]", "[/neko]"),
-    ("[sup]", "[/sup]"),
-    ("[sub]", "[/sub]"),
-    ("[s]", "[/s]"),
-    ("[u]", "[/u]"),
-    ("[em]", "[/em]"),
-    ("[em ●]", "[/em]"),
-    ("[mark a]", "[/mark]"),
-    ("[mark 用語_1]", "[/mark]"),
-    ("\n[align center]", "[/align]\n"),
-    ("[br][align end]", "[/align][br]"),
-    ("[blip]", "[/blip]"),
-    ("[blip mike]", "[/blip]"),
-    ("[blip off]", "[/blip]"),
-];
-
-/// 壊れた断片(エラーの経路を通す)。
-const BROKEN: &[&str] = &[
-    "[",
-    "]",
-    "{",
-    "}",
-    "[unknown]",
-    "[/p]",
-    "[size]",
-    "[size -1]",
-    "[speed 0]",
-    "[ruby]",
-    "[neko jump]",
-    "[color]",
-    "[/b]",
-    "[ruby よみ]",
-    "[mark]",
-    "[mark a b]",
-    "[b]",
-    "[align]",
-    "[align middle]",
-    "あ[align center]",
-    "[blip a b]",
-];
-
-fn random_markup(rng: &mut Rng, depth: usize, out: &mut String) {
-    for _ in 0..rng.below(8) {
-        match rng.below(20) {
-            0 => out.push_str(BROKEN[rng.below(BROKEN.len())]),
-            1..=4 if depth < 4 => {
-                let (open, close) = RANGES[rng.below(RANGES.len())];
-                out.push_str(open);
-                random_markup(rng, depth + 1, out);
-                out.push_str(close);
-            }
-            _ => out.push_str(ATOMS[rng.below(ATOMS.len())]),
-        }
-    }
-}
-
-fn random_source(rng: &mut Rng) -> String {
-    let mut out = String::new();
-    random_markup(rng, 0, &mut out);
-    out
-}
-
-fn random_options(rng: &mut Rng) -> LayoutOptions {
-    LayoutOptions::default()
-        .writing(if rng.below(2) == 0 {
-            Writing::Horizontal
-        } else {
-            Writing::Vertical
-        })
-        .max_width([0.1, 0.5, 1.0, 2.0, 3.5, 8.0, 40.0][rng.below(7)])
-        .kinsoku(if rng.below(4) == 0 {
-            Kinsoku::Off
-        } else {
-            Kinsoku::Standard
-        })
-        .hanging(rng.below(2) == 0)
-        .max_lines([None, Some(1), Some(2), Some(5)][rng.below(4)])
-        .punct_squeeze(rng.below(2) == 0)
-        .latin_space([0.0, 0.25, 1.0][rng.below(3)])
-        .justify(rng.below(2) == 0)
-        .indent(
-            Indent::default()
-                .first([0.0, 1.0, 50.0][rng.below(3)])
-                .rest([0.0, 0.5, -1.0][rng.below(3)])
-                .bracket_first([0.0, 0.5, 1.0][rng.below(3)])
-                .bracket_rest([0.0, 1.0, 3.0][rng.below(3)]),
-        )
-        .align([Align::Start, Align::Center, Align::End][rng.below(3)])
-}
+mod random;
+use random::{random_options, random_source, Rng};
 
 fn check_layout(layout: &Layout, src: &str) {
     assert!(!layout.pages.is_empty(), "ページは1つ以上");
@@ -295,9 +87,23 @@ fn check_layout(layout: &Layout, src: &str) {
             assert!(*at >= prev && *at <= page.glyphs.len(), "合図は順に並ぶ");
             prev = *at;
         }
-        let _ = page.text();
+        check_backlog(&page.text());
         let _ = page.speech_text();
     }
+}
+
+/// バックログのテキストはマークアップとして読み戻せて、組み直すと同じ文字列になる
+/// (行の折り返しは幅で変わるので、改行は除いて比べる)。
+fn check_backlog(text: &str) {
+    let script = parse(text).unwrap_or_else(|e| panic!("バックログを読み戻せない: {e}\n{text:?}"));
+    let wide = LayoutOptions::default().max_width(100_000.0);
+    let layout = Layout::build(&script, &CellMetrics, &wide, &Vars::new());
+    let back: String = layout.pages.iter().map(|p| p.text()).collect();
+    assert_eq!(
+        back.replace('\n', ""),
+        text.replace('\n', ""),
+        "バックログを読み戻すと同じ文字列"
+    );
 }
 
 /// `parse_all` は `parse` と同じ入力を通し、`parse` のエラーを含み、位置の順に並べる。
@@ -440,4 +246,351 @@ fn でたらめな入力と設定でもパニックせず出力の性質が崩�
     for seed in 0..cases {
         run_case(seed);
     }
+}
+
+/// 設定に入りうる端の値・数でない値。窓の大きさから割り算で求めた幅は、窓が最小化されると
+/// 0・負・NaN・無限大になりうる。
+const HOSTILE: &[f32] = &[
+    f32::NAN,
+    f32::INFINITY,
+    f32::NEG_INFINITY,
+    0.0,
+    -1.0,
+    -1e30,
+    1e-30,
+    1e9,
+    1e30,
+    f32::MAX,
+    f32::MIN_POSITIVE,
+];
+
+#[test]
+fn 端の値や数でない設定でもパニックせず_配置は有限の数になる() {
+    let fixed = "あいう。「え」hello world 1,000[p]｜漢《かん》字[l]かきくけこ[size 3]大[/size]";
+    for seed in 1..=1500u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let src = if rng.below(2) == 0 {
+            random_source(&mut rng)
+        } else {
+            fixed.to_string()
+        };
+        let Ok(script) = parse(&src) else { continue };
+        let mut pick = || HOSTILE[rng.below(HOSTILE.len())];
+        let (a, b, c, d) = (pick(), pick(), pick(), pick());
+        let (speed, comma, period) = (pick(), pick(), pick());
+        let base = LayoutOptions::default();
+        let (what, mut opts) = match rng.below(6) {
+            0 => (format!("幅 {a}"), base.max_width(a)),
+            1 => (format!("和欧間 {a}"), base.latin_space(a)),
+            2 => (
+                format!("字下げ {a} {b} {c} {d}"),
+                base.indent(
+                    nekomoji::Indent::default()
+                        .first(a)
+                        .rest(b)
+                        .bracket_first(c)
+                        .bracket_rest(d),
+                ),
+            ),
+            3 => (
+                format!("幅 {a} 字下げ {b} {c} 両端揃え"),
+                base.max_width(a)
+                    .indent(nekomoji::Indent::default().first(b).rest(c))
+                    .justify(true),
+            ),
+            4 => (
+                format!("幅 {a} 行数 0"),
+                base.max_width(a).max_lines(Some(0)),
+            ),
+            _ => (
+                format!("幅 {a} 中央 和欧間 {b}"),
+                base.max_width(a)
+                    .align(nekomoji::Align::Center)
+                    .latin_space(b),
+            ),
+        };
+        if rng.below(2) == 0 {
+            opts = opts.vertical();
+        }
+        let context = format!("シード {seed}: {what} / 速さ {speed} {comma} {period}\n{src:?}");
+        let layout = Layout::build(&script, &CellMetrics, &opts, &Vars::new());
+        assert!(layout.pages.len() < 100_000, "ページが多すぎる: {context}");
+        for page in &layout.pages {
+            for line in &page.lines {
+                assert!(
+                    line.width.is_finite() && line.indent.is_finite(),
+                    "行は有限: {context}"
+                );
+            }
+            for g in &page.glyphs {
+                assert!(
+                    g.x.is_finite() && g.width.is_finite(),
+                    "字は有限: {context}"
+                );
+            }
+            assert!(page.extent().width.is_finite(), "外寸は有限: {context}");
+            let _ = page.hit_test(a, b);
+        }
+        let options = RevealOptions::default()
+            .chars_per_sec(speed)
+            .comma_pause(comma)
+            .period_pause(period);
+        let mut reveal = Reveal::new(&layout, options);
+        for _ in 0..20 {
+            reveal.advance(0.5);
+            reveal.proceed();
+            assert!(reveal.time().is_finite(), "時刻は有限: {context}");
+            for g in reveal.glyphs(&layout) {
+                assert!(
+                    g.x.is_finite() && g.alpha.is_finite(),
+                    "描画命令は有限: {context}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn 別の_layout_で作った文字送りと猫を渡してもパニックしない() {
+    // 画面の大きさが変わると `Layout` を組み直す。そのとき `Reveal`・`Neko` を作り直し忘れても
+    // (前の `Layout` で作ったものを渡しても)落ちない。`Neko` は先に決めたちょっかいを文字の番号で
+    // 持っているので、ページの文字が減ると範囲の外を引いてパニックしていた
+    let cases: u64 = std::env::var("NEKOMOJI_ROBUST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5000)
+        / 10;
+    for seed in 1..=cases {
+        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let src = random_source(&mut rng);
+        let (first, second) = (random_options(&mut rng), random_options(&mut rng));
+        // 3 回に 1 回は別の本文、ほかは同じ本文を別の設定(幅・行数・縦横)で組み直す
+        let other = if seed % 3 == 0 {
+            random_source(&mut rng)
+        } else {
+            src.clone()
+        };
+        let (Ok(a), Ok(b)) = (parse(&src), parse(&other)) else {
+            continue;
+        };
+        let result = std::panic::catch_unwind(|| {
+            let vars = Vars::new();
+            let made = Layout::build(&a, &CellMetrics, &first, &vars);
+            let given = Layout::build(&b, &CellMetrics, &second, &vars);
+            let mode = NekoMode::default().seed(seed).knock_chance(0.6);
+            let neko = Neko::new(&made, mode);
+            let mut reveal = Reveal::new(&made, RevealOptions::default());
+            for step in 0..40 {
+                let _ = reveal.cursor(&given);
+                let _ = reveal.decorations(&given);
+                let _ = neko.cat(&given, &reveal);
+                for k in neko.knocked(&given, &reveal) {
+                    let page = &given.pages[reveal.page()];
+                    assert!(k.glyphs.end <= page.glyphs.len(), "飛ぶ文字がページに無い");
+                }
+                for g in neko.glyphs(&given, &reveal) {
+                    assert!(g.x.is_finite() && g.offset.0.is_finite() && g.offset.1.is_finite());
+                }
+                for page in 0..given.pages.len() + 1 {
+                    let _ = neko.settle_time(&given, &reveal, page);
+                    let _ = neko.knock_time(&given, &reveal, page);
+                    let _ = neko.quiet_time(&given, &reveal, page);
+                }
+                match step % 7 {
+                    3 => {
+                        reveal.proceed();
+                    }
+                    5 => {
+                        reveal.skip();
+                    }
+                    _ => {
+                        reveal.advance(0.6);
+                    }
+                }
+            }
+        });
+        if let Err(e) = result {
+            eprintln!("失敗したシード: {seed}\n本文: {src:?}\n別の本文: {other:?}");
+            std::panic::resume_unwind(e);
+        }
+    }
+}
+
+/// 本文の先頭から数えた、表示済みの文字の数。
+fn shown_total(layout: &Layout, reveal: &Reveal) -> usize {
+    let before: usize = layout.pages[..reveal.page()]
+        .iter()
+        .map(|p| p.glyphs.len())
+        .sum();
+    before + reveal.visible_count()
+}
+
+#[test]
+fn 組み直した_layout_へ引き継ぐと表示済みの文字が同じで_出来事は過不足なく出る() {
+    let cases: u64 = std::env::var("NEKOMOJI_ROBUST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5000);
+    let is_event = |e: &TextEvent| {
+        matches!(
+            e,
+            TextEvent::Voice(_) | TextEvent::Se(_) | TextEvent::Custom { .. }
+        )
+    };
+    for seed in 1..=cases {
+        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let src = random_source(&mut rng);
+        let (first, second) = (random_options(&mut rng), random_options(&mut rng));
+        let Ok(script) = parse(&src) else { continue };
+        let vars = Vars::new();
+        let a = Layout::build(&script, &CellMetrics, &first, &vars);
+        let b = Layout::build(&script, &CellMetrics, &second, &vars);
+        let context = format!("シード {seed}: {src:?}\n{first:?}\n{second:?}");
+        // 途中で何度も組み直しながら最後まで読む。出来事は、組み直さないときと同じ順に出る
+        let mut plain = Reveal::new(&a, RevealOptions::default());
+        let mut expected = Vec::new();
+        while !plain.is_finished() {
+            expected.extend(plain.skip().into_iter().filter(is_event));
+            plain.proceed();
+        }
+        let layouts = [&a, &b];
+        let mut now = 0;
+        let mut reveal = Reveal::new(layouts[now], RevealOptions::default());
+        let mut seen = Vec::new();
+        let mut steps = 0;
+        while !reveal.is_finished() {
+            steps += 1;
+            assert!(steps < 20_000, "終わらない: {context}");
+            let ev = match rng.below(8) {
+                0 | 1 => reveal.skip(),
+                2 | 3 => {
+                    reveal.proceed();
+                    Vec::new()
+                }
+                _ => reveal.advance(rng.unit()),
+            };
+            seen.extend(ev.into_iter().filter(is_event));
+            if rng.below(3) == 0 {
+                let other = 1 - now;
+                let mut next = Reveal::new(layouts[other], RevealOptions::default());
+                assert!(next.resume_from(&reveal), "引き継げない: {context}");
+                assert_eq!(
+                    shown_total(layouts[other], &next),
+                    shown_total(layouts[now], &reveal),
+                    "表示済みの文字が違う: {context}"
+                );
+                assert!(next.time().is_finite() && next.time() >= 0.0, "{context}");
+                if next.is_finished() {
+                    assert!(reveal.is_waiting() || reveal.is_finished(), "{context}");
+                }
+                // 引き継いだ状態も、保存して戻せる
+                let mut saved = Reveal::new(layouts[other], RevealOptions::default());
+                assert!(saved.restore(next.state()), "{context}");
+                assert_eq!(saved.page(), next.page(), "{context}");
+                (reveal, now) = (next, other);
+            }
+        }
+        assert_eq!(seen, expected, "出来事が違う: {context}");
+    }
+}
+
+/// 最後まで読む間に入力を待った位置(それまでに出した文字の数)。終了は含まない。
+fn wait_positions(layout: &Layout) -> Vec<usize> {
+    let mut reveal = Reveal::new(layout, RevealOptions::default());
+    let mut at = Vec::new();
+    while !reveal.is_finished() {
+        reveal.skip();
+        if reveal.is_waiting() && !reveal.is_finished() {
+            at.push(shown_total(layout, &reveal));
+        }
+        reveal.proceed();
+    }
+    at
+}
+
+#[test]
+fn 自動改ページしても同じ所で2度待たず_クリック待ちは無くならない() {
+    let cases: u64 = std::env::var("NEKOMOJI_ROBUST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5000);
+    let mut checked = 0;
+    for seed in 1..=cases {
+        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        // `[p]` は書いた人が置いた改ページなので、直後の `[l]` は別に待つ
+        let src = random_source(&mut rng).replace("[p]", "[l]");
+        let opts = random_options(&mut rng);
+        let Ok(script) = parse(&src) else { continue };
+        let mut whole = opts.clone();
+        whole.max_lines = None;
+        let build = |o: &LayoutOptions| Layout::build(&script, &CellMetrics, o, &Vars::new());
+        let clicks = wait_positions(&build(&whole));
+        for lines in 1..=3 {
+            let waits = wait_positions(&build(&opts.clone().max_lines(lines)));
+            let context = format!("シード {seed}: {src:?}\n{opts:?}\n{lines} 行: {waits:?}");
+            assert!(waits.windows(2).all(|w| w[0] < w[1]), "2度待つ: {context}");
+            assert!(
+                clicks.iter().all(|c| waits.contains(c)),
+                "待たない [l] がある({clicks:?}): {context}"
+            );
+            checked += usize::from(!clicks.is_empty() && waits.len() > clicks.len());
+        }
+    }
+    assert!(checked > 0, "確かめる入力が無い");
+}
+
+/// 最後まで読む間に起きたことを順に並べる。`[l]` などで待った所は、それまでに出した文字の数にする。
+fn events_and_waits(layout: &Layout) -> Vec<Result<TextEvent, usize>> {
+    let mut reveal = Reveal::new(layout, RevealOptions::default());
+    let mut all = Vec::new();
+    while !reveal.is_finished() {
+        for e in reveal.skip() {
+            all.push(match e {
+                TextEvent::WaitInput | TextEvent::WaitClick | TextEvent::Finished => {
+                    Err(shown_total(layout, &reveal))
+                }
+                e => Ok(e),
+            });
+        }
+        reveal.proceed();
+    }
+    all
+}
+
+#[test]
+fn 自動改ページしても出来事とクリック待ちの順は変わらない() {
+    let cases: u64 = std::env::var("NEKOMOJI_ROBUST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5000);
+    let mut checked = 0;
+    for seed in 1..=cases {
+        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        // 段落の終わりの `[l]` と出来事の並びは、断片をでたらめにつなぐだけではめったにできないので、
+        // 改行の前に足す
+        let src = random_source(&mut rng)
+            .replace("[p]", "[l]")
+            .replace("[br]", "[l][voice v1]\n");
+        let opts = random_options(&mut rng);
+        let Ok(script) = parse(&src) else { continue };
+        let mut whole = opts.clone();
+        whole.max_lines = None;
+        let build = |o: &LayoutOptions| Layout::build(&script, &CellMetrics, o, &Vars::new());
+        let plain = events_and_waits(&build(&whole));
+        for lines in 1..=3 {
+            // 自動改ページで増えた待ちを除くと、改ページしないときと同じ並びになる
+            let paged = events_and_waits(&build(&opts.clone().max_lines(lines)));
+            let same: Vec<_> = paged
+                .iter()
+                .filter(|e| e.is_ok() || plain.contains(e))
+                .cloned()
+                .collect();
+            assert_eq!(
+                same, plain,
+                "順が変わる: シード {seed}: {src:?}\n{opts:?}\n{lines} 行"
+            );
+            checked += usize::from(plain.iter().any(Result::is_ok) && paged.len() > plain.len());
+        }
+    }
+    assert!(checked > 0, "確かめる入力が無い");
 }

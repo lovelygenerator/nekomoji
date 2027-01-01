@@ -5,12 +5,13 @@ use crate::markup::Style;
 use crate::text::metrics::{default_line_metrics, FontMetrics, LineKind};
 use crate::text::vertical::Writing;
 
-/// 取り消し線・下線を、行ごと・(種類, 色, 大きさ) が同じ文字の並びごとに作る。
+/// 取り消し線・下線を、行ごと・(種類, 色, 大きさ, 書体) が同じ文字の並びごとに作る。
 pub(super) fn decorations(
     page: &Page,
     styles: &[Style],
     metrics: &dyn FontMetrics,
     writing: Writing,
+    default_font: Option<&str>,
 ) -> Vec<Decoration> {
     let mut out: Vec<Decoration> = Vec::new();
     for kind in [LineKind::Strike, LineKind::Underline] {
@@ -36,9 +37,13 @@ pub(super) fn decorations(
             if let Some(d) = prev.and_then(|p| out.get_mut(p)) {
                 let same = d.line == g.line
                     && d.first_glyph + d.glyph_count == i
-                    && styles
-                        .get(d.style)
-                        .is_some_and(|s| s.color == st.color && s.size == size);
+                    && styles.get(d.style).is_some_and(|s| {
+                        s.color == st.color
+                            && s.size == size
+                            && s.font == st.font
+                            && s.bold == st.bold
+                            && s.italic == st.italic
+                    });
                 if same {
                     d.glyph_count += 1;
                     d.x1 = g.x + g.width;
@@ -48,7 +53,8 @@ pub(super) fn decorations(
             let (y, thickness) = match writing {
                 Writing::Horizontal => {
                     // 利用者の実装が有限でない値や負の太さを返したら既定の比率にする
-                    let (y, t) = metrics.line_metrics(kind, size);
+                    let font = st.font_ref(default_font);
+                    let (y, t) = metrics.line_metrics_in(font, kind, size);
                     if y.is_finite() && t.is_finite() && t >= 0.0 {
                         (y, t)
                     } else {

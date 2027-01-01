@@ -5,6 +5,8 @@ use nekomoji_wgpu::{
     atlas::Atlas, build_neko_quads, build_quads, FontSet, Placement, Quad, Renderer,
 };
 
+mod common;
+
 const W: u32 = 128;
 const H: u32 = 128;
 
@@ -21,7 +23,7 @@ fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
 }
 
 fn font() -> Option<FontSet> {
-    let data = std::fs::read("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc").ok()?;
+    let data = common::system_font(common::GOTHIC)?;
     Some(FontSet::from_bytes(&data, 0, 32.0).unwrap())
 }
 

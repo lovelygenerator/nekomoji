@@ -5,6 +5,7 @@
 //! - `playback`: 時間を進める・skip・入力待ちから進める・今の状態を問い合わせる
 //! - `auto`: オートモードの待ち時間
 //! - `state`: 保存と復元([`RevealState`])
+//! - `resume`: 組み直したレイアウトへ進み具合を引き継ぐ([`Reveal::resume_from`])
 //! - `blip`: 文字送りの音を何文字ごとに鳴らすか
 //! - `render`: 描画命令([`GlyphInstance`]・[`DecorationInstance`]・[`Cursor`])
 //! - `effect`: 揺れ・波・発光などのエフェクトを時刻の関数で計算する
@@ -18,6 +19,7 @@ mod options;
 mod output;
 mod playback;
 mod render;
+mod resume;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -34,7 +36,11 @@ pub struct Reveal {
     /// ページごと・グリフごとの表示時刻
     appear: Vec<Vec<f32>>,
     page: usize,
-    time: f32,
+    /// 今のページの時刻(秒)。`f32` の `dt` を足し続けるので `f64` で持つ(`f32` だと、同じページで
+    /// 何時間も待つと 1 フレーム分の `dt` が丸めで増えたり消えたりして、速さが狂う)。
+    /// 時間割(`f32`)との比較と公開の値は [`Reveal::now`] の `f32`。`f32` で表しきれない端数は、
+    /// 保存のとき [`RevealState::rest`] に入れる
+    time: f64,
     next: usize,
     shown: usize,
     waiting: bool,
@@ -48,6 +54,8 @@ pub struct Reveal {
     clicks: Vec<Vec<Click>>,
     /// 今のページで `[l]` から進んだ時刻(順に)
     resumed: Vec<f32>,
+    /// これから来る出来事のうち、引き継ぐ前にもう出したので出さない数([`Reveal::resume_from`])
+    muted: usize,
 }
 
 /// ページの途中の入力待ち(`[l]`)の位置。

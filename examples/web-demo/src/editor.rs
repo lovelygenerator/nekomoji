@@ -2,7 +2,7 @@
 //! ネイティブでテストできるように、`web` モジュールから分けてある。
 
 use nekomoji::{Layout, ParseError};
-use nekomoji_wgpu::{FontSet, IconSet};
+use nekomoji_wgpu::{FontSet, IconSet, Placement};
 
 /// 解析エラーを画面に出す1行ずつの日本語にする(行・桁は 1 始まり)。
 pub fn format_errors(errors: &[ParseError]) -> Vec<String> {
@@ -10,6 +10,21 @@ pub fn format_errors(errors: &[ParseError]) -> Vec<String> {
         .iter()
         .map(|e| format!("{}行{}桁: {}", e.line, e.col, e.kind))
         .collect()
+}
+
+/// 左側に出すフォントの名前。`fallback` は、全文字入りのフォントを代わりに足してあるか。
+pub fn font_label(name: &str, fallback: bool) -> String {
+    if fallback {
+        format!("{name} + 全文字のフォント(代わり)")
+    } else {
+        name.to_string()
+    }
+}
+
+/// 両端に余白 `margin` を取った長さ `across`(px)に入る行数(1 以上)。字の大きさは `px`。
+pub fn lines_in(across: f32, margin: f32, px: f32) -> usize {
+    let pitch = Placement::default().line_pitch * px;
+    (((across - 2.0 * margin) / pitch).floor() as usize).max(1)
 }
 
 /// 値の無い変数と、絵を登録していないアイコン・フォントの字形に関する注意を日本語で返す。
@@ -107,6 +122,23 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert!(lines[0].starts_with("2行"), "{}", lines[0]);
         assert!(lines[0].contains("知らないタグ [nope]"), "{}", lines[0]);
+    }
+
+    #[test]
+    fn フォントの名前は開いたフォントのまま代わりの有無だけを足す() {
+        assert_eq!(font_label("my.otf", false), "my.otf");
+        assert_eq!(
+            font_label("my.otf", true),
+            "my.otf + 全文字のフォント(代わり)"
+        );
+    }
+
+    #[test]
+    fn 画面に入る行数は余白を除いて数え_1_行より少なくしない() {
+        let pitch = Placement::default().line_pitch * 28.0;
+        assert_eq!(lines_in(64.0 + pitch * 5.5, 32.0, 28.0), 5);
+        assert_eq!(lines_in(0.0, 32.0, 28.0), 1);
+        assert_eq!(lines_in(f32::NAN, 32.0, 28.0), 1);
     }
 
     #[test]

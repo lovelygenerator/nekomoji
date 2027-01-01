@@ -105,7 +105,10 @@ fn 変数_値はマークアップとして読まず_改行は改行にする() 
     let mut vars = Vars::new();
     vars.insert("n".into(), "[b]A\nB".into());
     let layout = Layout::build(&script, &CellMetrics, &LayoutOptions::default(), &vars);
-    assert_eq!(layout.pages[0].text(), "[b]A\nBさん");
+    // 値の `[b]` は文字のまま(バックログでは、読み戻せるように文字の括弧を二重にして出す)
+    let chars: String = layout.pages[0].glyphs.iter().map(|g| g.ch).collect();
+    assert_eq!(chars, "[b]ABさん");
+    assert_eq!(layout.pages[0].text(), "[[b]]A\nBさん");
 }
 
 // ---- 組版の規則 ----
@@ -125,6 +128,18 @@ fn 組版の規則_禁則_行頭禁則と行末禁則は前の文字ごと追い
         layout.pages[0].glyphs[second.first_glyph].ch, '「',
         "「を行末に置かない"
     );
+}
+
+#[test]
+fn 組版の規則_半角の引用符は段落の中で組にして始めは行末に終わりは行頭に置かない() {
+    assert_eq!(lines("彼は\"迷宮\"と", 2.5), ["彼は", "\"迷", "宮\"と"]);
+    // スタイルの境目・ルビをまたいでも組にする
+    assert_eq!(
+        lines("ああ\"[ruby めい]迷[/ruby][b]宮[/b]\"", 3.0),
+        ["ああ", "\"迷宮\""]
+    );
+    // 相手の無い引用符は普通の文字
+    assert_eq!(lines("ああ\"迷宮", 2.5), ["ああ\"", "迷宮"]);
 }
 
 #[test]
@@ -155,6 +170,14 @@ fn 組版の規則_数の中の区切りと数の前後の記号は数と1語に
         "US$100",
         "100%",
     ] {
+        let w = src.chars().count() as f32 * 0.5;
+        assert_eq!(lines(&format!("あ{src}"), w), ["あ", src], "{src}");
+    }
+}
+
+#[test]
+fn 組版の規則_数の前の符号は数と1語にする() {
+    for src in ["+5", "-5", "\u{2212}5", "±5", "#12", "F-16"] {
         let w = src.chars().count() as f32 * 0.5;
         assert_eq!(lines(&format!("あ{src}"), w), ["あ", src], "{src}");
     }
@@ -357,4 +380,125 @@ fn 揃え_段落の頭の判定は間のタグを数えない() {
     assert!(parse("あ[br][wait 1][voice v][align center]い[/align]").is_ok());
     assert!(parse("[color red][align center]い[/align][/color]").is_ok());
     assert!(parse("あ[align center]い[/align]").is_err());
+}
+
+// ---- 書体 ----
+
+/// 書体 `hand` だけ全角を 2.0 にする計測(ほかは端末と同じ)。
+struct HandWide;
+
+impl nekomoji::FontMetrics for HandWide {
+    fn advance(&self, ch: char, size: f32) -> f32 {
+        CellMetrics.advance(ch, size)
+    }
+    fn advance_in(&self, font: nekomoji::FontRef<'_>, ch: char, size: f32) -> f32 {
+        let w = CellMetrics.advance(ch, size);
+        if font.name == Some("hand") {
+            w * 2.0
+        } else {
+            w
+        }
+    }
+}
+
+#[test]
+fn 書体_font_の中の文字はその書体の送り幅で測り_ルビも親文字の書体に従う() {
+    let src = "拝啓、[font hand]小鈴様[/font]。\n[font hand][ruby こすず]小鈴[/ruby]より[/font]";
+    let script = parse(src).unwrap();
+    let layout = Layout::build(&script, &HandWide, &LayoutOptions::default(), &Vars::new());
+    let page = &layout.pages[0];
+    let widths: Vec<f32> = page.glyphs.iter().map(|g| g.width).collect();
+    assert_eq!(widths[..7], [1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 1.0]);
+    let fonts: Vec<Option<&str>> = page.glyphs.iter().map(|g| layout.font_of(g)).collect();
+    assert_eq!(fonts[2..5], [None, Some("hand"), Some("hand")]);
+    // ルビは親文字の書体で測る: 小鈴(2.0 × 2)の上の こすず は 0.5 倍 × 2.0 × 3 = 3.0 で、親文字に収まる
+    let ruby = &page.rubies[0];
+    assert_eq!(ruby.text, "こすず");
+    assert!(close(ruby.width, 4.0), "{}", ruby.width);
+    // 親文字より長いルビは、親文字の書体で測った長さに親文字を広げる(鈴 2.0 に すずすず 4.0 - はみ出し 0.5)
+    let wide = Layout::build(
+        &parse("[font hand][ruby すずすず]鈴[/ruby][/font]").unwrap(),
+        &HandWide,
+        &LayoutOptions::default(),
+        &Vars::new(),
+    );
+    assert!(close(wide.pages[0].rubies[0].width, 3.5));
+    // 描画命令のスタイルの番号から書体を引ける
+    let mut reveal = Reveal::new(&layout, RevealOptions::default());
+    reveal.skip();
+    let g = reveal.glyphs(&layout);
+    assert_eq!(layout.font_of_style(g[3].style), Some("hand"));
+    assert_eq!(layout.font_of_style(g[0].style), None);
+}
+
+#[test]
+fn 書体_既定の書体は_font_の外の文字に効き_font_が優先する() {
+    let script = parse("あ[font mincho]い[/font]").unwrap();
+    let opts = LayoutOptions::default().font("hand");
+    let layout = Layout::build(&script, &HandWide, &opts, &Vars::new());
+    let page = &layout.pages[0];
+    assert_eq!(page.glyphs[0].width, 2.0);
+    assert_eq!(page.glyphs[1].width, 1.0);
+    assert_eq!(layout.font_of(&page.glyphs[0]), Some("hand"));
+    assert_eq!(layout.font_of(&page.glyphs[1]), Some("mincho"));
+}
+
+#[test]
+fn 書体_名前の一覧を渡すと知らない名前を行と桁つきのエラーにする() {
+    use nekomoji::{parse_all_with, parse_with, ParseOptions};
+    // 一覧を渡さなければ、どの名前も通す
+    assert!(parse("[font なぞ]あ[/font]").is_ok());
+    let opts = ParseOptions::default().fonts(["hand"]);
+    assert!(parse_with("[font hand]あ[/font]", &opts).is_ok());
+    let errors = parse_all_with("あ\n[font maru]い[/font][font]う[/font]", &opts).unwrap_err();
+    let got: Vec<(usize, usize, &str)> = errors
+        .iter()
+        .map(|e| (e.line, e.col, e.kind.code()))
+        .collect();
+    assert_eq!(got, vec![(2, 1, "unknown_font"), (2, 20, "missing_arg")]);
+    assert_eq!(errors[0].kind, ErrorKind::UnknownFont("maru".to_string()));
+    // 名前はちょうど1つ
+    assert!(parse("[font a b]あ[/font]").is_err());
+}
+
+#[test]
+fn 太字と斜体は書体の測り方に渡り_線もそこで分ける() {
+    use nekomoji::{FontMetrics, FontRef};
+    /// 太字は 1.5 倍、斜体はそのまま
+    struct BoldWide;
+    impl FontMetrics for BoldWide {
+        fn advance(&self, ch: char, size: f32) -> f32 {
+            CellMetrics.advance(ch, size)
+        }
+        fn advance_in(&self, font: FontRef<'_>, ch: char, size: f32) -> f32 {
+            CellMetrics.advance(ch, size) * if font.bold { 1.5 } else { 1.0 }
+        }
+    }
+    let script = parse("[u]あ[b]い[/b][i]う[/i][/u]").unwrap();
+    let layout = Layout::build(&script, &BoldWide, &LayoutOptions::default(), &Vars::new());
+    let page = &layout.pages[0];
+    let w: Vec<f32> = page.glyphs.iter().map(|g| g.width).collect();
+    assert_eq!(w, [1.0, 1.5, 1.0]);
+    assert_eq!(page.decorations.len(), 3);
+    let mut reveal = Reveal::new(&layout, RevealOptions::default());
+    reveal.skip();
+    let g = reveal.glyphs(&layout);
+    assert_eq!(
+        (g[1].bold, g[1].italic, g[2].bold, g[2].italic),
+        (true, false, false, true)
+    );
+}
+
+#[test]
+fn 文字送り_句読点の間は始めの半角の引用符の前に置く() {
+    let script = parse("言った。\"迷宮\"").unwrap();
+    let layout = Layout::build(
+        &script,
+        &CellMetrics,
+        &LayoutOptions::default(),
+        &Vars::new(),
+    );
+    let t = Reveal::new(&layout, RevealOptions::default()).appear_times(0);
+    assert!((t[4] - t[3] - 0.35).abs() < 1e-4, "。と始めの引用符の間");
+    assert!((t[5] - t[4] - 0.05).abs() < 1e-4, "引用符と迷の間");
 }

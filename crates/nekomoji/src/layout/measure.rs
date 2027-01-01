@@ -6,7 +6,7 @@ use super::page::TcyPlace;
 use super::paragraph::Unit;
 use crate::markup::Style;
 use crate::text::kinsoku::{is_closing_punct, is_opening_bracket};
-use crate::text::metrics::{sanitize_advance, FontMetrics};
+use crate::text::metrics::{sanitize_advance, FontMetrics, FontRef};
 use crate::text::vertical::Writing;
 
 pub(super) struct Measured {
@@ -26,7 +26,11 @@ pub(super) fn measure(
     metrics: &dyn FontMetrics,
     opts: &LayoutOptions,
 ) -> Measured {
-    let size = styles.get(unit.style).map_or(1.0, |s| s.glyph_size());
+    let style = styles.get(unit.style);
+    let size = style.map_or(1.0, |s| s.glyph_size());
+    // 書体: `[font]` の中ならその名前、外なら設定の既定。ルビも親文字の書体で測る
+    let default = opts.font.as_deref();
+    let font = style.map_or(FontRef::new(default), |s| s.font_ref(default));
     if let Some((_, w)) = &unit.icon {
         // アイコン: 指定の長さ(字の大きさを掛ける)の場所を空ける。縦書きでも行の中の向きの長さ
         let width = w * size;
@@ -42,7 +46,7 @@ pub(super) fn measure(
         let h: Vec<f32> = unit
             .chars
             .iter()
-            .map(|c| sanitize_advance(metrics.advance(c.ch, size)) / size)
+            .map(|c| sanitize_advance(metrics.advance_in(font, c.ch, size)) / size)
             .collect();
         let total: f32 = h.iter().sum();
         let scale = if total > 1.0 { 1.0 / total } else { 1.0 };
@@ -64,8 +68,8 @@ pub(super) fn measure(
     }
     let adv = |c: char, size: f32| {
         sanitize_advance(match opts.writing {
-            Writing::Horizontal => metrics.advance(c, size),
-            Writing::Vertical => metrics.vertical_advance(c, size),
+            Writing::Horizontal => metrics.advance_in(font, c, size),
+            Writing::Vertical => metrics.vertical_advance_in(font, c, size),
         })
     };
     let advances: Vec<f32> = unit.chars.iter().map(|c| adv(c.ch, size)).collect();

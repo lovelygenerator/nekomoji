@@ -14,7 +14,7 @@ pub(crate) const MAX_WAIT: f32 = 3600.0;
 pub(crate) const MIN_SPEED: f32 = 0.01;
 /// `[speed 倍率]` の上限。
 pub(crate) const MAX_SPEED: f32 = 100.0;
-/// 名前・ID(`[mark]` `[icon]` `[var]` `[blip]` `[voice]` `[se]` `[event]`)の最大の文字数。
+/// 名前・ID(`[mark]` `[font]` `[icon]` `[var]` `[blip]` `[voice]` `[se]` `[event]`)の最大の文字数。
 pub(crate) const MAX_ID_CHARS: usize = 64;
 /// `[event 名前 引数...]` の引数の最大の数。
 pub(crate) const MAX_EVENT_ARGS: usize = 16;
@@ -43,23 +43,7 @@ impl Parser {
         let mut words = body.split_whitespace();
         let name = words.next().unwrap_or("").to_string();
         let args: Vec<String> = words.map(str::to_string).collect();
-        let first = |args: &[String]| -> Result<String, ParseError> {
-            args.first()
-                .cloned()
-                .ok_or_else(|| err(pos, ErrorKind::MissingArg(name.clone())))
-        };
-        let num = |arg: &str, positive: bool| -> Result<f32, ParseError> {
-            match arg.parse::<f32>() {
-                Ok(v) if v.is_finite() && v >= 0.0 && (!positive || v > 0.0) => Ok(v),
-                _ => Err(err(
-                    pos,
-                    ErrorKind::BadArg {
-                        tag: name.clone(),
-                        arg: arg.to_string(),
-                    },
-                )),
-            }
-        };
+        // 引数の誤り(エラーはすべてタグの位置)
         let bad = |arg: &str| {
             err(
                 pos,
@@ -69,29 +53,33 @@ impl Parser {
                 },
             )
         };
-        let opt_num = |args: &[String], default: f32| -> Result<f32, ParseError> {
-            match args.first() {
-                Some(a) => num(a, false),
-                None => Ok(default),
+        // 引数が `max` 個までか。余った最初の引数を誤りとして示す(黙って捨てない)
+        let at_most = |args: &[String], max: usize| -> Result<(), ParseError> {
+            args.get(max).map_or(Ok(()), |extra| Err(bad(extra)))
+        };
+        let first = |args: &[String]| -> Result<String, ParseError> {
+            args.first()
+                .cloned()
+                .ok_or_else(|| err(pos, ErrorKind::MissingArg(name.clone())))
+        };
+        // 0 以上の数(`positive` なら 0 より大きい数)
+        let num = |arg: &str, positive: bool| -> Result<f32, ParseError> {
+            match arg.parse::<f32>() {
+                Ok(v) if v.is_finite() && v >= 0.0 && (!positive || v > 0.0) => Ok(v),
+                _ => Err(bad(arg)),
             }
+        };
+        let opt_num = |args: &[String], default: f32| -> Result<f32, ParseError> {
+            args.first().map_or(Ok(default), |a| num(a, false))
         };
         // 0 より大きい数(省略時は既定)
         let opt_pos = |args: &[String], default: f32| -> Result<f32, ParseError> {
-            match args.first() {
-                Some(a) => num(a, true),
-                None => Ok(default),
-            }
+            args.first().map_or(Ok(default), |a| num(a, true))
         };
         // 名前・ID: 1〜MAX_ID_CHARS 文字で `[` を含まない(空白は引数の区切りなので元から含まない)
         let id_ok = |id: &str| -> Result<(), ParseError> {
             if id.chars().count() > MAX_ID_CHARS || id.contains('[') {
-                Err(err(
-                    pos,
-                    ErrorKind::BadArg {
-                        tag: name.clone(),
-                        arg: id.to_string(),
-                    },
-                ))
+                Err(bad(id))
             } else {
                 Ok(())
             }
@@ -101,43 +89,22 @@ impl Parser {
             if is_color(c) {
                 Ok(())
             } else {
-                Err(err(
-                    pos,
-                    ErrorKind::BadArg {
-                        tag: name.clone(),
-                        arg: c.to_string(),
-                    },
-                ))
+                Err(bad(c))
             }
         };
         let mut style = self.current_style();
-        let no_args = |args: &[String]| -> Result<(), ParseError> {
-            match args.first() {
-                Some(a) => Err(err(
-                    pos,
-                    ErrorKind::BadArg {
-                        tag: name.clone(),
-                        arg: a.clone(),
-                    },
-                )),
-                None => Ok(()),
-            }
-        };
-        // 引数の数が決まっているタグは、余った引数をエラーにする(黙って捨てない)
+        // 引数の数の上限。ほかの検査より先に、余った引数をエラーにする。
+        // 上限が引数の中身で変わるタグ(`glow` `outline` `shadow`)と、ほかの検査の後に数えるタグ
+        // (`ruby` `icon` `event`)は、それぞれの所で `at_most` を呼ぶ
         let max_args = match name.as_str() {
-            "b" | "p" | "br" => Some(0),
-            "color" | "size" | "speed" | "fade" | "wait" | "voice" | "se" | "var" => Some(1),
-            "neko" => Some(2),
+            "b" | "i" | "p" | "br" | "l" | "tcy" | "sup" | "sub" | "s" | "u" => Some(0),
+            "color" | "size" | "speed" | "fade" | "wait" | "voice" | "se" | "var" | "font"
+            | "mark" | "blip" | "align" | "em" => Some(1),
+            "neko" | "shake" | "wave" => Some(2),
             _ => None,
         };
-        if let Some(extra) = max_args.and_then(|m| args.get(m)) {
-            return Err(err(
-                pos,
-                ErrorKind::BadArg {
-                    tag: name,
-                    arg: extra.clone(),
-                },
-            ));
+        if let Some(max) = max_args {
+            at_most(&args, max)?;
         }
         match name.as_str() {
             "ruby" => {
@@ -145,16 +112,13 @@ impl Parser {
                     return Err(err(pos, ErrorKind::NestedInShift));
                 }
                 // 読みは空白を含まない1語(空白のある読みは短い書き方 `｜親文字《よ み》` で書く)
-                if let Some(extra) = args.get(1) {
-                    return Err(bad(extra));
-                }
+                at_most(&args, 1)?;
                 let Some(reading) = args.first().cloned() else {
                     return Err(err(pos, ErrorKind::MissingArg(name)));
                 };
                 return self.ruby(reading, pos);
             }
             "tcy" => {
-                no_args(&args)?;
                 if style.baseline != Baseline::Normal {
                     return Err(err(pos, ErrorKind::NestedInShift));
                 }
@@ -182,17 +146,9 @@ impl Parser {
                 style.size = v;
             }
             "b" => style.bold = true,
+            "i" => style.italic = true,
             "blip" => {
                 // [blip 音?]: 文字送りの音。引数なしは設定の音、off は鳴らさない
-                if let Some(extra) = args.get(1) {
-                    return Err(err(
-                        pos,
-                        ErrorKind::BadArg {
-                            tag: name,
-                            arg: extra.clone(),
-                        },
-                    ));
-                }
                 if let Some(id) = args.first() {
                     id_ok(id)?;
                 }
@@ -201,18 +157,6 @@ impl Parser {
             "align" => {
                 // [align 揃え]: 段落ごとの揃え
                 let a = first(&args)?;
-                let bad = |arg: &String| {
-                    err(
-                        pos,
-                        ErrorKind::BadArg {
-                            tag: name.clone(),
-                            arg: arg.clone(),
-                        },
-                    )
-                };
-                if let Some(extra) = args.get(1) {
-                    return Err(bad(extra));
-                }
                 // 入れ子にはできない(揃えは段落ごとに1つ)
                 if style.align.is_some() {
                     return Err(bad(&a));
@@ -224,21 +168,20 @@ impl Parser {
             }
             "mark" => {
                 // [mark id]: 名前付きの範囲。ID は空白を含まない1語
-                if let Some(extra) = args.get(1) {
-                    return Err(err(
-                        pos,
-                        ErrorKind::BadArg {
-                            tag: name,
-                            arg: extra.clone(),
-                        },
-                    ));
-                }
                 let id = first(&args)?;
                 id_ok(&id)?;
                 style.marks.push(id);
             }
+            "font" => {
+                // [font 名前]: 描画側が登録した書体で組む。入れ子は内側が勝つ
+                let font = first(&args)?;
+                id_ok(&font)?;
+                if !self.opts.accepts_font(&font) {
+                    return Err(err(pos, ErrorKind::UnknownFont(font)));
+                }
+                style.font = Some(font);
+            }
             "sup" | "sub" => {
-                no_args(&args)?;
                 if style.baseline != Baseline::Normal {
                     return Err(err(pos, ErrorKind::NestedInShift));
                 }
@@ -248,30 +191,16 @@ impl Parser {
                     Baseline::Sub
                 };
             }
-            "s" => {
-                no_args(&args)?;
-                style.strike = true;
-            }
-            "u" => {
-                no_args(&args)?;
-                style.underline = true;
-            }
+            "s" => style.strike = true,
+            "u" => style.underline = true,
             "em" => {
                 let mark = match args.as_slice() {
                     [] => EMPHASIS_MARK,
                     [a] if a.chars().count() == 1 && !a.starts_with(char::is_control) => {
                         a.chars().next().unwrap_or(EMPHASIS_MARK)
                     }
-                    // 余った引数があれば、その引数を誤りとして示す
-                    [_, a, ..] | [a] => {
-                        return Err(err(
-                            pos,
-                            ErrorKind::BadArg {
-                                tag: name,
-                                arg: a.clone(),
-                            },
-                        ))
-                    }
+                    // 1 文字でない・制御文字の記号(余った引数は上限で先に誤りにしている)
+                    [a, ..] => return Err(bad(a)),
                 };
                 style.emphasis = Some(mark);
             }
@@ -286,15 +215,6 @@ impl Parser {
             }
             "shake" | "wave" => {
                 // [shake 強さ? 秒?]: 秒は文字が出てから弱まって止まるまで(0 より大きい)
-                if let Some(extra) = args.get(2) {
-                    return Err(err(
-                        pos,
-                        ErrorKind::BadArg {
-                            tag: name,
-                            arg: extra.clone(),
-                        },
-                    ));
-                }
                 let strength = opt_pos(&args, 1.0)?;
                 if strength > MAX_EFFECT_STRENGTH {
                     return Err(bad(&args[0]));
@@ -313,26 +233,10 @@ impl Parser {
                     Some("in") => (GlowKind::In, &args[1..]),
                     Some("breathe") => (GlowKind::Breathe, &args[1..]),
                     Some("flicker") => (GlowKind::Flicker, &args[1..]),
-                    Some(a) if a.parse::<f32>().is_err() => {
-                        return Err(err(
-                            pos,
-                            ErrorKind::BadArg {
-                                tag: name,
-                                arg: a.to_string(),
-                            },
-                        ))
-                    }
+                    Some(a) if a.parse::<f32>().is_err() => return Err(bad(a)),
                     _ => (GlowKind::In, &args[..]),
                 };
-                if let Some(extra) = rest.get(2) {
-                    return Err(err(
-                        pos,
-                        ErrorKind::BadArg {
-                            tag: name,
-                            arg: extra.clone(),
-                        },
-                    ));
-                }
+                at_most(rest, 2)?;
                 let strength = opt_pos(rest, 1.0)?;
                 let secs = match rest.get(1) {
                     Some(a) => num(a, true)?,
@@ -352,15 +256,7 @@ impl Parser {
                 };
                 color_ok(&color)?;
                 let max = if name == "outline" { 1 } else { 2 };
-                if let Some(extra) = rest.get(max) {
-                    return Err(err(
-                        pos,
-                        ErrorKind::BadArg {
-                            tag: name,
-                            arg: extra.clone(),
-                        },
-                    ));
-                }
+                at_most(rest, max)?;
                 if name == "outline" {
                     let width = match rest.first() {
                         Some(a) => {
@@ -378,13 +274,7 @@ impl Parser {
                     let signed = |a: &String| -> Result<f32, ParseError> {
                         match a.parse::<f32>() {
                             Ok(v) if v.is_finite() && v.abs() <= MAX_SHADOW_OFFSET => Ok(v),
-                            _ => Err(err(
-                                pos,
-                                ErrorKind::BadArg {
-                                    tag: name.clone(),
-                                    arg: a.clone(),
-                                },
-                            )),
+                            _ => Err(bad(a)),
                         }
                     };
                     let x = rest.first().map(signed).transpose()?;
@@ -406,15 +296,7 @@ impl Parser {
                         }
                         style.effects.push(Effect::NekoHop(strength));
                     }
-                    _ => {
-                        return Err(err(
-                            pos,
-                            ErrorKind::BadArg {
-                                tag: name,
-                                arg: kind,
-                            },
-                        ))
-                    }
+                    _ => return Err(bad(&kind)),
                 }
             }
             "wait" => {
@@ -428,7 +310,6 @@ impl Parser {
                 return Ok(());
             }
             "l" => {
-                no_args(&args)?;
                 self.push_item(Item::Click);
                 return Ok(());
             }
@@ -436,15 +317,7 @@ impl Parser {
                 // [icon id 幅?]: 文中のアイコン。幅の既定は全角1文字
                 let id = first(&args)?;
                 id_ok(&id)?;
-                if let Some(extra) = args.get(2) {
-                    return Err(err(
-                        pos,
-                        ErrorKind::BadArg {
-                            tag: name,
-                            arg: extra.clone(),
-                        },
-                    ));
-                }
+                at_most(&args, 2)?;
                 let width = match args.get(1) {
                     Some(a) => {
                         let v = num(a, true)?;
@@ -517,9 +390,7 @@ impl Parser {
             "event" => {
                 let ev = first(&args)?;
                 id_ok(&ev)?;
-                if let Some(extra) = args.get(MAX_EVENT_ARGS + 1) {
-                    return Err(bad(extra));
-                }
+                at_most(&args, MAX_EVENT_ARGS + 1)?;
                 self.push_item(Item::Event(TextEvent::Custom {
                     name: ev,
                     args: args[1..].to_vec(),

@@ -121,6 +121,14 @@ fn 字下げの指定を読む() {
     assert!(apply_indent(&mut i, "2"));
     assert_eq!((i.first, i.rest), (2.0, 0.0));
     assert!(!apply_indent(&mut i, "-1"));
+    // 幅と同じ上限(大きな字下げは、その分の空白で出力が膨れ上がる)
+    assert!(apply_indent(&mut i, "1000"));
+    assert!(!apply_indent(&mut i, "1001"));
+    assert!(!apply_indent(&mut i, "0,1e9"));
+    assert!(!apply_bracket_indent(&mut i, "1e9"));
+    assert!(!apply_indent(&mut i, "inf"));
+    assert!(!apply_indent(&mut i, "nan"));
+    assert!(apply_indent(&mut i, "2"));
     assert!(!apply_bracket_indent(&mut i, "a,b"));
     assert!(apply_indent(&mut i, "off"));
     assert_eq!(i, Indent::default());

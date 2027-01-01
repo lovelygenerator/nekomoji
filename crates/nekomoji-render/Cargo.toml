@@ -1,0 +1,23 @@
+[package]
+name = "nekomoji-render"
+description = "GPU-independent rendering base for nekomoji adapters (fonts, glyph atlas, quads)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/nekomoji-render"
+readme = "README.md"
+keywords = ["japanese", "text-rendering", "gamedev", "nekomoji", "font"]
+categories = ["rendering", "game-development", "graphics"]
+# nekomoji-wgpu から切り出したときの値のまま(コアの MSRV 1.75 とは別)
+rust-version = "1.87"
+# 同梱しない: tests は、リポジトリのフォントや絵(assets/・examples/)を使うため
+exclude = ["tests/*"]
+
+[dependencies]
+nekomoji = { workspace = true }
+# `Quad` を頂点バッファのバイト列としてそのまま渡せるようにする(`Pod`)
+bytemuck = { version = "1", features = ["derive"] }
+# フォントの表を読む: 字形の輪郭・送り幅・cmap、縦書きの字形の置き換え(GSUB の vert/vrt2)、仮名の詰め(GPOS の palt/vpal)。
+# 輪郭を塗るのは自前(src/font/raster.rs)
+ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout"] }

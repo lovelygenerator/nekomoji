@@ -77,12 +77,12 @@ pub use layout::{
     RubyRun, Span, TcyPlace, Vars, ICON_CHAR,
 };
 pub use markup::{
-    parse, parse_all, Align, Baseline, Effect, ErrorKind, GlowKind, Item, Outline, ParseError,
-    Script, Shadow, Style, TextEvent, EMPHASIS_MARK,
+    parse, parse_all, parse_all_with, parse_with, Align, Baseline, Effect, ErrorKind, GlowKind,
+    Item, Outline, ParseError, ParseOptions, Script, Shadow, Style, TextEvent, EMPHASIS_MARK,
 };
 pub use neko::{Neko, NekoMode};
 pub use reveal::{
     AutoWait, Blip, Cursor, DecorationInstance, GlyphInstance, Motion, ParseStateError, Reveal,
     RevealOptions, RevealState, Step, StepKind, WaitKind,
 };
-pub use text::{default_line_metrics, CellMetrics, FontMetrics, LineKind, Writing};
+pub use text::{default_line_metrics, CellMetrics, FontMetrics, FontRef, LineKind, Writing};
